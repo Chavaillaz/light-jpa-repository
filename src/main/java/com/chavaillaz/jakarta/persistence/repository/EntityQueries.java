@@ -1,9 +1,13 @@
 package com.chavaillaz.jakarta.persistence.repository;
 
 import static com.chavaillaz.jakarta.persistence.repository.Pageables.toPage;
+import static jakarta.persistence.LockModeType.PESSIMISTIC_FORCE_INCREMENT;
+import static jakarta.persistence.LockModeType.PESSIMISTIC_READ;
+import static jakarta.persistence.LockModeType.PESSIMISTIC_WRITE;
 import static org.hibernate.query.restriction.Restriction.unrestricted;
 
 import jakarta.persistence.LockModeType;
+import jakarta.persistence.OptimisticLockException;
 import jakarta.persistence.Tuple;
 import jakarta.persistence.criteria.CommonAbstractCriteria;
 import jakarta.persistence.criteria.CriteriaBuilder;
@@ -15,9 +19,15 @@ import jakarta.persistence.criteria.Root;
 import jakarta.persistence.criteria.Subquery;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Supplier;
 
+import org.hibernate.Hibernate;
+import org.hibernate.LockMode;
 import org.hibernate.Session;
+import org.hibernate.Timeouts;
+import org.hibernate.engine.spi.EntityEntry;
+import org.hibernate.engine.spi.SharedSessionContractImplementor;
 import org.hibernate.query.SelectionQuery;
 import org.hibernate.query.restriction.Restriction;
 import org.hibernate.query.specification.SelectionSpecification;
@@ -423,10 +433,20 @@ public class EntityQueries<E> {
      * Gets the first entity matching the given restriction and additional criteria, following the requested
      * ordering, holding the requested lock on its row.
      * <p>
-     * This is how the next row to process is claimed: the ordering makes the choice deterministic, and the lock
-     * keeps a concurrent transaction from claiming the same row. Order such a claim on attributes of the entity
-     * itself, since a nested property is navigated with a left join, and PostgreSQL, among others, refuses to lock
-     * the nullable side of an outer join.
+     * This is how the next row to process is claimed: the ordering makes the choice deterministic, and a pessimistic
+     * lock keeps a concurrent transaction from claiming the same row. Under {@code READ COMMITTED}, the entity returned
+     * still matches once locked: one that no longer does, another transaction having changed it while this one was
+     * waiting for its lock, is passed over for the next one, its row staying locked until the end of the transaction
+     * all the same. A stricter isolation level may hide what changed in the other rows its criteria read.
+     * <p>
+     * Claim before reading the entities in the same transaction: one it already holds is returned in the state it was
+     * read with, an {@link OptimisticLockException} being thrown if it is versioned and was changed since.
+     * <p>
+     * Prefer ordering such a claim on attributes of the entity itself: a nested property is navigated with a left
+     * join, and PostgreSQL, among others, refuses to lock the nullable side of an outer join. The row is then locked
+     * by a second statement, as that of an entity spread over several tables, and the claim fails if it was deleted
+     * in between. A versioned entity changed in between is returned if it still matches, but writing it throws an
+     * {@link OptimisticLockException}.
      *
      * @param context     The repository the query is written for
      * @param restriction The restriction to apply, or {@code null}
@@ -436,15 +456,94 @@ public class EntityQueries<E> {
      *                    {@link LockModeType#NONE} to take none
      * @return The corresponding entity, or {@link Optional#empty()} if none matches
      * @throws IllegalArgumentException if the ordering refers to an unknown property or to a collection
+     * @throws IllegalStateException    if the transaction keeps selecting an entity that no longer matches once
+     *                                  locked, its isolation level hiding what another one changed
      */
     public Optional<E> first(RepositoryContext<E> context, @Nullable Restriction<? super E> restriction, @Nullable Criteria<E> criteria, Sort sort, LockModeType lockMode) {
-        // Listed rather than streamed, a result stream having to be closed by the caller
-        return createQuery(context, restriction, criteria, sort)
+        // An entity passed over keeps its version, only raised once the entity is known to match
+        LockModeType rowLock = lockMode == PESSIMISTIC_FORCE_INCREMENT ? PESSIMISTIC_WRITE : lockMode;
+        boolean pessimistic = rowLock == PESSIMISTIC_WRITE || rowLock == PESSIMISTIC_READ;
+
+        E passedOver = null;
+        while (true) {
+            Set<?> held = pessimistic ? sessionOf(context).getStatistics().getEntityKeys() : Set.of();
+            // Listed rather than streamed, a result stream having to be closed by the caller
+            Optional<E> first = createQuery(context, restriction, criteria, sort)
+                    .setLockMode(rowLock)
+                    .setMaxResults(1)
+                    .getResultList()
+                    .stream()
+                    .findFirst();
+            if (first.isEmpty() || !pessimistic) {
+                return first;
+            }
+
+            E entity = first.get();
+            if (entity != passedOver) {
+                lockHeld(context, held, entity, rowLock);
+            }
+            if (stillMatches(context, restriction, criteria, sort, rowLock, entity)) {
+                if (lockMode != rowLock) {
+                    // Given a timeout, the one of a session skipping the locked rows being refused here
+                    context.entityManager().lock(entity, lockMode, Timeouts.WAIT_FOREVER);
+                }
+                return first;
+            }
+            if (entity == passedOver) {
+                // Nobody else can change the row once it is locked, so it would be selected and passed over forever
+                throw new IllegalStateException("The transaction keeps selecting an entity that no longer matches once locked, its isolation level hiding what another one changed: claim it under READ COMMITTED");
+            }
+            passedOver = entity;
+        }
+    }
+
+    /**
+     * Locks an entity the session already held when a query selected it, unless it took a stronger lock on it before.
+     * <p>
+     * Hibernate notes the lock of the query on it all the same, but when that takes a second statement, only sends it
+     * for the entities the query has just loaded.
+     *
+     * @param context  The repository the query was written for
+     * @param held     The keys of the entities the session held before the query
+     * @param entity   The selected entity
+     * @param lockMode The lock to hold on the row of the entity
+     */
+    private void lockHeld(RepositoryContext<E> context, Set<?> held, E entity, LockModeType lockMode) {
+        EntityEntry entry = context.entityManager()
+                .unwrap(SharedSessionContractImplementor.class)
+                .getPersistenceContext()
+                .getEntry(Hibernate.unproxy(entity));
+        if (held.contains(entry.getEntityKey()) && entry.getLockMode() == LockMode.fromJpaLockMode(lockMode)) {
+            entry.setLockMode(LockMode.READ);
+            // Waits for the lock as the query does, whatever the session asks for
+            context.entityManager().lock(entity, lockMode, Timeouts.WAIT_FOREVER);
+        }
+    }
+
+    /**
+     * Checks that an entity still matches once locked, by selecting it again with the query that found it.
+     * <p>
+     * Another transaction may have changed it while this one was waiting for the lock. When the query joins the
+     * association of a nested ordering, the other tables of a joined hierarchy or a secondary table, Hibernate locks
+     * the row with a second statement on most databases, which reads its new state and matches it against nothing.
+     * When a single statement does both, the database matches the row again, but not the ones its criteria read in a
+     * subquery.
+     *
+     * @param context     The repository the query is written for
+     * @param restriction The restriction to apply, or {@code null}
+     * @param criteria    The additional criteria to apply, or {@code null}
+     * @param sort        The requested ordering
+     * @param lockMode    The lock held on the row of the entity
+     * @param entity      The locked entity
+     * @return {@code true} if the entity still matches, {@code false} otherwise
+     */
+    private boolean stillMatches(RepositoryContext<E> context, @Nullable Restriction<? super E> restriction, @Nullable Criteria<E> criteria, Sort sort, LockModeType lockMode, E entity) {
+        return !createQuery(context, restriction, Criteria.allOf(criteria, (criteriaBuilder, query, root) -> criteriaBuilder.equal(root, entity)), sort)
+                // Locked again, a plain read coming from the snapshot of the transaction on MySQL by default
                 .setLockMode(lockMode)
                 .setMaxResults(1)
                 .getResultList()
-                .stream()
-                .findFirst();
+                .isEmpty();
     }
 
     /**

@@ -682,10 +682,20 @@ public abstract class AbstractRepository<E extends Identifiable<I>, I> implement
      * Gets the first entity matching the given restriction and additional criteria, following the requested
      * ordering, holding the requested lock on its row.
      * <p>
-     * This is how the next row to process is claimed: the ordering makes the choice deterministic, and the lock
-     * keeps a concurrent transaction from claiming the same row. Order such a claim on attributes of the entity
-     * itself, since a nested property is navigated with a left join, and PostgreSQL, among others, refuses to lock
-     * the nullable side of an outer join.
+     * This is how the next row to process is claimed: the ordering makes the choice deterministic, and a pessimistic
+     * lock keeps a concurrent transaction from claiming the same row. Under {@code READ COMMITTED}, the entity returned
+     * still matches once locked: one that no longer does, another transaction having changed it while this one was
+     * waiting for its lock, is passed over for the next one, its row staying locked until the end of the transaction
+     * all the same. A stricter isolation level may hide what changed in the other rows its criteria read.
+     * <p>
+     * Claim before reading the entities in the same transaction: one it already holds is returned in the state it was
+     * read with, an {@link OptimisticLockException} being thrown if it is versioned and was changed since.
+     * <p>
+     * Prefer ordering such a claim on attributes of the entity itself: a nested property is navigated with a left
+     * join, and PostgreSQL, among others, refuses to lock the nullable side of an outer join. The row is then locked
+     * by a second statement, as that of an entity spread over several tables, and the claim fails if it was deleted
+     * in between. A versioned entity changed in between is returned if it still matches, but writing it throws an
+     * {@link OptimisticLockException}.
      *
      * @param restriction The restriction to apply, or {@code null}
      * @param criteria    The additional criteria to apply, or {@code null}
@@ -694,6 +704,8 @@ public abstract class AbstractRepository<E extends Identifiable<I>, I> implement
      *                    {@link LockModeType#NONE} to take none
      * @return The corresponding entity, or {@link Optional#empty()} if none matches
      * @throws IllegalArgumentException if the ordering refers to an unknown property or to a collection
+     * @throws IllegalStateException    if the transaction keeps selecting an entity that no longer matches once
+     *                                  locked, its isolation level hiding what another one changed
      */
     protected Optional<E> first(@Nullable Restriction<? super E> restriction, @Nullable Criteria<E> criteria, Sort sort, LockModeType lockMode) {
         return queries().first(context(), restriction, criteria, sort, lockMode);
