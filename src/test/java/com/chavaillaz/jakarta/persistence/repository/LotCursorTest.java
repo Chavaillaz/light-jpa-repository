@@ -53,7 +53,7 @@ class LotCursorTest extends HibernateTest {
      * Walks an ordering to its last page then back to its first one, by pages of each size, checking that either walk
      * returns what a query without pages does.
      */
-    private static <E> void assertWalked(EntityManager entityManager, Class<E> type, Sort sort) {
+    static <E> void assertWalked(EntityManager entityManager, Class<E> type, Sort sort) {
         List<E> expected = EntityQueries.of(type)
                 .search(new TestContext<>(entityManager, (builder, root) -> List.of(), Map.of()), null, null, Pageable.sortedBy(sort))
                 .items();

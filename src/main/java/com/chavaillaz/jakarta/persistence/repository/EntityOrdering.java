@@ -11,7 +11,6 @@ import jakarta.persistence.criteria.Path;
 import jakarta.persistence.criteria.Root;
 import jakarta.persistence.metamodel.Attribute;
 import jakarta.persistence.metamodel.EmbeddableType;
-import jakarta.persistence.metamodel.EntityType;
 import jakarta.persistence.metamodel.ManagedType;
 import jakarta.persistence.metamodel.PluralAttribute;
 import jakarta.persistence.metamodel.SingularAttribute;
@@ -275,7 +274,7 @@ public class EntityOrdering<E> {
         for (int index = 0; index < attributes.length; index++) {
             try {
                 // A nested association is navigated with a left join, see AttributePaths#step
-                path = AttributePaths.step(path, attributes[index], index < attributes.length - 1);
+                path = AttributePaths.step(path, attributes, index);
             } catch (IllegalArgumentException | IllegalStateException e) {
                 // What Path#get raises for an unknown attribute, and for one reached through a basic attribute, such
                 // as name.length, both of which an API consumer is free to send
@@ -358,12 +357,15 @@ public class EntityOrdering<E> {
      */
     protected void requireSeekable(RepositoryContext<E> context, String property) {
         ManagedType<?> owner = context.entityManager().getMetamodel().entity(entityType);
+        boolean identifier = false;
 
         for (String attribute : AttributePaths.split(property)) {
             SingularAttribute<?, ?> singular = owner.getSingularAttribute(attribute);
             Type<?> type = singular.getType();
 
-            if (!(type instanceof EmbeddableType<?>) && singular.isOptional()) {
+            // The components of an identifier are never null, which the mapping of an embeddable does not always tell
+            identifier = singular.isId() || identifier && owner instanceof EmbeddableType<?>;
+            if (!identifier && !(type instanceof EmbeddableType<?>) && singular.isOptional()) {
                 throw new IllegalArgumentException("Cannot build a cursor on nullable property %s: a cursor key must be non nullable".formatted(property));
             }
             if (type instanceof ManagedType<?> managed) {
@@ -375,6 +377,9 @@ public class EntityOrdering<E> {
     /**
      * Gets the paths to the attributes composing the identifier of the managed entity, supporting the simple,
      * embedded and composite identifiers.
+     * <p>
+     * Each of them reaches a single value, comparable as a cursor key: an embeddable is followed to its components, and
+     * an association to the identifier of its target, which is what its foreign key holds.
      *
      * @param context The repository the query is written for
      * @param root    The root entity of the query
@@ -394,23 +399,24 @@ public class EntityOrdering<E> {
      * @return The paths to order on
      */
     public Stream<Path<?>> getIdPaths(EntityManager entityManager, Root<E> root) {
-        EntityType<E> entityMetamodel = entityManager.getMetamodel().entity(entityType);
+        // Resolved as a requested ordering on one of them is, so that both reach the same path and the identifier is not
+        // appended a second time
+        return idPropertiesOf(entityManager.getMetamodel().entity(entityType))
+                .map(property -> AttributePaths.path(root, property));
+    }
 
-        // Composite identifier declared with an identifier class, spread over several attributes
-        if (!entityMetamodel.hasSingleIdAttribute()) {
-            return sortedByName(entityMetamodel.getIdClassAttributes()).map(attribute -> root.get(attribute.getName()));
-        }
-
-        SingularAttribute<? super E, ?> idAttribute = entityMetamodel.getId(entityMetamodel.getIdType().getJavaType());
-
-        // Embedded identifier, navigated with the step a requested ordering on one of its components takes, so that
-        // both resolve to the same paths and the identifier is not appended a second time
-        if (idAttribute.getType() instanceof EmbeddableType<?> embeddable) {
-            Path<?> idPath = AttributePaths.step(root, idAttribute.getName(), true);
-            return sortedByName(embeddable.getSingularAttributes()).map(attribute -> idPath.get(attribute.getName()));
-        }
-
-        return Stream.of(root.get(idAttribute));
+    /**
+     * Gets the properties composing an identifier, each one nested as deep as its basic attribute is.
+     *
+     * @param type The entity type, or the type a part of its identifier is nested over
+     * @return The corresponding properties, sorted by name
+     */
+    private Stream<String> idPropertiesOf(ManagedType<?> type) {
+        return sortedByName(type.getSingularAttributes())
+                .filter(attribute -> attribute.isId() || type instanceof EmbeddableType<?>)
+                .flatMap(attribute -> attribute.getType() instanceof ManagedType<?> nested
+                        ? idPropertiesOf(nested).map(property -> attribute.getName() + SortCriterion.NESTING_SEPARATOR + property)
+                        : Stream.of(attribute.getName()));
     }
 
     /**

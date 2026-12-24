@@ -352,7 +352,9 @@ The `next` and `previous` tokens returned in a `CursorResult` are opaque: send t
 build or parse them yourself. A token is bound to the ordering it was issued for and is rejected if replayed on
 another one. Every ordering key must be a non-nullable, non-collection attribute of a supported type (the primitive
 wrapper types, `String`, `UUID`, the `java.time` types, `Date`, `BigDecimal` and `BigInteger`, and enums), which is
-checked against the mapping on the first page rather than discovered halfway through a walk.
+checked against the mapping on the first page rather than discovered halfway through a walk. An identifier made of
+several attributes counts as that many keys, an association it holds being read as the identifier of its target, such
+as `roaster.id`.
 
 #### What it asks of the database
 
