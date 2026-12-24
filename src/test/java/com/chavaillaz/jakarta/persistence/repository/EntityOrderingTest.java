@@ -113,6 +113,14 @@ class EntityOrderingTest extends HibernateTest {
         }
 
         @Test
+        @DisplayName("prefers a declared property to the path another one targets, both being spelled alike")
+        void prefersTheDeclaredProperty() {
+            RepositoryContext<CoffeeEntity> context = context(Map.of("name", "roaster.name", "label", "name"), BY_NAME);
+            assertThat(ordering().resolveProperty(context, "name")).isEqualTo("roaster.name");
+            assertThat(ordering().resolveProperty(context, "label")).isEqualTo("name");
+        }
+
+        @Test
         @DisplayName("still rejects a path that is the target of no declared property")
         void rejectsAPathTargetOfNoDeclaredProperty() {
             RepositoryContext<CoffeeEntity> context = context(Map.of("roaster", "roaster.name"), BY_NAME);

@@ -287,7 +287,8 @@ runs after that bootstrap — a repository method, not a static initializer.
 It also keeps working when `searchableProperties()` restricts the entity: the resolved path is accepted as long as
 it is the target of some declared property, under whatever public alias — `roaster.name` above is accepted because
 `roaster` maps to it, not because it is spelled out. A metamodel path that is the target of no declared property is
-still rejected, exactly as its public name would be.
+still rejected, exactly as its public name would be, and one spelled like a declared property designates that property:
+had `name` been mapped to `roaster.name`, `SortCriterion.asc(CoffeeEntity_.name)` would sort on the name of the roaster.
 
 Sorting on a nested property navigates the association with a left join, reused across the criteria reaching the
 same association: an entity whose association on the path is `null`, such as a coffee with no roaster, is still
