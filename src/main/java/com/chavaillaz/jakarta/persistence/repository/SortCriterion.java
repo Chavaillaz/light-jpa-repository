@@ -105,8 +105,8 @@ public record SortCriterion(
      * <p>
      * The attributes must already be initialized, which a JPA provider does when it bootstraps a persistence unit
      * mapping the owning entity: call this from a repository method, not from a static initializer. When the
-     * repository declares searchable properties, the path must be the target of one of them, see
-     * {@link EntityOrdering#resolveProperty(RepositoryContext, String)}.
+     * repository declares searchable properties, the path must be the target of one of them and not be spelled like
+     * another one, see {@link EntityOrdering#resolveProperty(RepositoryContext, String)}.
      *
      * @param path The attribute path to sort on, from the static metamodel
      * @return The corresponding criterion

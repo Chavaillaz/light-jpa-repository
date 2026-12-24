@@ -228,8 +228,9 @@ public class EntityOrdering<E> {
      * <p>
      * When the repository declares searchable properties, only those are accepted, along with the attribute paths
      * they target, such as one built from the static metamodel by {@link SortCriterion#asc(Attribute[])}: such a
-     * path is reachable through its property anyway, so accepting it widens no restriction. Otherwise, any
-     * attribute is accepted, the caller validating it against the metamodel.
+     * path is reachable through its property anyway, so accepting it widens no restriction. A path spelled like a
+     * declared property designates that property. Otherwise, any attribute is accepted, the caller validating it
+     * against the metamodel.
      *
      * @param context  The repository the query is written for
      * @param property The property to resolve
@@ -239,15 +240,16 @@ public class EntityOrdering<E> {
     public String resolveProperty(RepositoryContext<E> context, String property) {
         Map<String, String> properties = context.searchableProperties();
 
+        // Looked up first, the path another property targets being possibly spelled like this one
+        String path = properties.get(property);
+        if (path != null) {
+            return path;
+        }
+
         if (properties.isEmpty() || properties.containsValue(property)) {
             return property;
         }
-
-        String path = properties.get(property);
-        if (path == null) {
-            throw new IllegalArgumentException("Cannot sort or filter on unknown property " + property);
-        }
-        return path;
+        throw new IllegalArgumentException("Cannot sort or filter on unknown property " + property);
     }
 
     /**
