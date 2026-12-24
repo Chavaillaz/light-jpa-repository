@@ -168,6 +168,16 @@ public final class AttributePaths {
     }
 
     /**
+     * Checks that the attribute a path reaches is stored as a text, whatever its Java type, such as an enum by its name.
+     *
+     * @param path The path to the attribute
+     * @return {@code true} if the database holds a text, {@code false} otherwise
+     */
+    static boolean isText(Path<?> path) {
+        return ((SqmPath<?>) path).getResolvedModel().getPathType() instanceof BasicType<?> type && type.getJdbcType().isString();
+    }
+
+    /**
      * Reads the value of an attribute path on an entity instance, the getter taking precedence over the field.
      *
      * @param entity   The entity to read the value on

@@ -359,7 +359,7 @@ A page is sought from the row its token was issued for, as the database stores i
 copy, which does not always compare the way its column is ordered: a `Float` holds fewer digits than a decimal column,
 and SQL Server compares a `datetime` with more digits than it returns, and a `varchar` by the rules of the Unicode
 parameter it is sent. Reading that row takes one more query per page, which an ordering made of integers, booleans and
-UUIDs only does without. Two things are worth knowing:
+UUIDs only does without. Three things are worth knowing:
 
 - An index on the ordering keys followed by the identifier, each in the direction of the ordering, spares each page from
   reading the whole table. On SQL Server, a `String` identifier in a `varchar` column is itself only found through its
@@ -367,6 +367,10 @@ UUIDs only does without. Two things are worth knowing:
 - Once that row is deleted, or one of its keys changed, the walk goes on from the copy. A key spread over several
   columns, such as a time stored along with its offset, is always compared with it. Over a column whose values do not
   compare like their copy, such as those above, the walk may then miss rows, return some of them again, or fail.
+- Oracle orders a text by the rules of a language, the one of the locale of the JVM unless a connection sets another
+  `NLS_SORT`, which a walk reads before each page and follows. It has to be the same on every connection, and to tell
+  the text identifiers apart, which a sort ignoring case or accents may not. No ordinary index serves it either:
+  `alter session set nls_sort = binary` on each connection settles it all.
 
 #### Carrying an unsupported key type
 

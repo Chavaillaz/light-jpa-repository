@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 
@@ -192,7 +193,8 @@ class LotCursorTest extends HibernateTest {
             recordStatements();
 
             assertThat(page(entityManager, LotEntity.class, first.next(), 1, sort).items()).hasSize(1);
-            assertThat(statements()).hasSize(expected);
+            // Oracle is also asked for the order of the texts
+            assertThat(statements()).filteredOn(statement -> statement.contains("from lot")).hasSize(expected);
         });
     }
 
@@ -212,6 +214,56 @@ class LotCursorTest extends HibernateTest {
         runInTransaction(entityManager -> {
             assertWalked(entityManager, LotEntity.class, Sort.parse("shippedAt"));
             assertWalked(entityManager, LotEntity.class, Sort.parse("-shippedAt"));
+        });
+    }
+
+    /**
+     * Runs an action in a session of Oracle ordering the texts by the rules of a language, as its driver sets one up for
+     * a JVM speaking it.
+     */
+    private void inTheOrderOf(String language, Consumer<EntityManager> action) {
+        runInTransaction(entityManager -> {
+            Object initial = entityManager.createNativeQuery("select sys_context('USERENV', 'NLS_SORT') from dual").getSingleResult();
+            entityManager.createNativeQuery("alter session set nls_sort = " + language).executeUpdate();
+            try {
+                action.accept(entityManager);
+            } finally {
+                // The connection goes back to its pool with whatever it is left with
+                entityManager.createNativeQuery("alter session set nls_sort = " + initial).executeUpdate();
+            }
+        });
+    }
+
+    @ParameterizedTest(name = "in {0}")
+    @ValueSource(strings = {"german", "binary_ci"})
+    @DisplayName("walks names in the order of a language, by which Oracle does not compare them")
+    @EnabledIfSystemProperty(named = "database", matches = "oracle")
+    void walksInTheOrderOfALanguage(String language) {
+        persist(Stream.of("co-op", "coat", "coop", "Coop", "von Arx", "Zbinden", "Élodie", "eva", "Eva")
+                .map(farm -> lot(farm, 1))
+                .toArray());
+
+        inTheOrderOf(language, entityManager -> {
+            assertWalked(entityManager, LotEntity.class, Sort.parse("farm"));
+            assertWalked(entityManager, LotEntity.class, Sort.parse("-farm"));
+        });
+    }
+
+    @ParameterizedTest(name = "in {0}")
+    @ValueSource(strings = {"german", "binary_ci"})
+    @DisplayName("goes on from the token in the order of a language too")
+    @EnabledIfSystemProperty(named = "database", matches = "oracle")
+    void goesOnFromTheTokenInTheOrderOfALanguage(String language) {
+        persist(lot("alpha", 1), lot("Bella", 1), lot("carmen", 1), lot("Delta", 1));
+        Sort sort = Sort.parse("farm");
+
+        inTheOrderOf(language, entityManager -> {
+            CursorResult<LotEntity> first = page(entityManager, LotEntity.class, null, 2, sort);
+            entityManager.remove(first.items().getLast());
+
+            assertThat(page(entityManager, LotEntity.class, first.next(), 2, sort).items())
+                    .extracting(LotEntity::getFarm)
+                    .containsExactly("carmen", "Delta");
         });
     }
 
