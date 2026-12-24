@@ -548,6 +548,9 @@ public class EntityQueries<E> {
 
     /**
      * Scrolls through the entities matching the given restriction and criteria.
+     * <p>
+     * A page past the first one is sought from the row its token was issued for, as the database stores it, which takes
+     * a second query unless the ordering is made of integers, booleans and UUIDs only.
      *
      * @param context     The repository the query is written for
      * @param restriction The restriction to apply, or {@code null}
@@ -557,8 +560,8 @@ public class EntityQueries<E> {
      * @throws IllegalArgumentException if the ordering is not usable as a cursor key, if an ordering key of the
      *                                  boundary row is {@code null}, or if the cursor is malformed or was issued
      *                                  for another ordering
-     * @throws IllegalStateException    if the page would issue the very position it was requested with, which only
-     *                                  a key reading back as another value than the one written brings about
+     * @throws IllegalStateException    if the page holds the very row it was requested after, which only a key
+     *                                  reading back as another value than the one written brings about
      */
     public CursorResult<E> scroll(RepositoryContext<E> context, @Nullable Restriction<? super E> restriction, @Nullable Criteria<E> criteria, Cursor cursor) {
         Sort resolvedSort = ordering.resolveSort(context, cursor.sort());
@@ -569,28 +572,17 @@ public class EntityQueries<E> {
         CursorPosition position = Cursors.position(context.cursorCodec(), cursor, resolvedSort);
         Sort direction = Cursors.direction(resolvedSort, position);
 
-        CriteriaBuilder criteriaBuilder = context.entityManager().getCriteriaBuilder();
-        CriteriaQuery<Tuple> query = criteriaBuilder.createTupleQuery();
-        Root<E> root = query.from(entityType);
-
-        // Semi joined when needed, a duplicated boundary row silently shortening the page
-        Predicate predicate = joinsCollection(context, restriction, criteria)
-                ? semiJoin(criteriaBuilder, query, root, restriction, criteria)
-                : toPredicate(criteriaBuilder, query, root, restriction, criteria);
-        if (position != null) {
-            predicate = and(criteriaBuilder, predicate, Keysets.seek(criteriaBuilder, root, direction, position.values(), context.cursorKeyCodec()));
+        List<Tuple> rows;
+        if (position == null) {
+            rows = fetch(context, restriction, criteria, null, direction, cursor.limit());
+        } else {
+            BoundaryRow<E> boundary = new BoundaryRow<>(context, ordering, resolvedSort, position);
+            rows = fetch(context, restriction, criteria, boundary::seek, direction, cursor.limit());
+            // Checked once the page is read, so that a change made in between is noticed as well
+            if (!boundary.isUnchanged()) {
+                rows = fetch(context, restriction, criteria, boundary::seekCopy, direction, cursor.limit());
+            }
         }
-        if (predicate != null) {
-            query.where(predicate);
-        }
-
-        Keysets.selectAlongside(criteriaBuilder, query, root, resolvedSort);
-        query.orderBy(Keysets.toOrders(criteriaBuilder, root, direction));
-
-        List<Tuple> rows = context.entityManager()
-                .createQuery(query)
-                .setMaxResults(cursor.limit())
-                .getResultList();
 
         return Cursors.toResult(
                 context.cursorCodec(),
@@ -599,6 +591,42 @@ public class EntityQueries<E> {
                 cursor,
                 resolvedSort,
                 position);
+    }
+
+    /**
+     * Fetches the rows of a page, each entity with its ordering keys.
+     *
+     * @param context     The repository the query is written for
+     * @param restriction The restriction to apply, or {@code null}
+     * @param criteria    The additional criteria to apply, or {@code null}
+     * @param seek        The criteria keeping the rows coming after the boundary one, or {@code null} for the first page
+     * @param sort        The resolved ordering, already reversed when walking backwards
+     * @param limit       The maximum number of rows to fetch
+     * @return The corresponding rows
+     */
+    private List<Tuple> fetch(RepositoryContext<E> context, @Nullable Restriction<? super E> restriction, @Nullable Criteria<E> criteria, @Nullable Criteria<E> seek, Sort sort, int limit) {
+        CriteriaBuilder criteriaBuilder = context.entityManager().getCriteriaBuilder();
+        CriteriaQuery<Tuple> query = criteriaBuilder.createTupleQuery();
+        Root<E> root = query.from(entityType);
+
+        // Semi joined when needed, a duplicated boundary row silently shortening the page
+        Predicate predicate = joinsCollection(context, restriction, criteria)
+                ? semiJoin(criteriaBuilder, query, root, restriction, criteria)
+                : toPredicate(criteriaBuilder, query, root, restriction, criteria);
+        if (seek != null) {
+            predicate = and(criteriaBuilder, predicate, seek.toPredicate(criteriaBuilder, query, root));
+        }
+        if (predicate != null) {
+            query.where(predicate);
+        }
+
+        Keysets.selectAlongside(criteriaBuilder, query, root, sort);
+        query.orderBy(Keysets.toOrders(criteriaBuilder, root, sort));
+
+        return context.entityManager()
+                .createQuery(query)
+                .setMaxResults(limit)
+                .getResultList();
     }
 
 }

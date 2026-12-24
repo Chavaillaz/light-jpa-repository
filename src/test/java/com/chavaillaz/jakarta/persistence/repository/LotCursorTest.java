@@ -1,0 +1,218 @@
+package com.chavaillaz.jakarta.persistence.repository;
+
+import static com.chavaillaz.jakarta.persistence.repository.example.HarvestEntity.harvest;
+import static com.chavaillaz.jakarta.persistence.repository.example.LotEntity.lot;
+import static com.chavaillaz.jakarta.persistence.repository.example.SampleEntity.sample;
+import static java.time.ZoneOffset.UTC;
+import static java.time.ZoneOffset.ofHours;
+import static org.assertj.core.api.Assertions.assertThat;
+
+import jakarta.persistence.EntityManager;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.UnaryOperator;
+import java.util.stream.Stream;
+
+import org.hibernate.Session;
+import org.jspecify.annotations.Nullable;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import com.chavaillaz.jakarta.persistence.repository.example.HarvestEntity;
+import com.chavaillaz.jakarta.persistence.repository.example.HarvestEntity.HarvestId;
+import com.chavaillaz.jakarta.persistence.repository.example.LotEntity;
+import com.chavaillaz.jakarta.persistence.repository.example.SampleEntity;
+
+/**
+ * Exercises the keys that come back from Java as another value than the one the database holds and orders on: a walk
+ * comparing the rows with what a token carries would silently miss some of them, or return others twice.
+ */
+@DisplayName("Scrolling on a key that does not read back as it is stored")
+class LotCursorTest extends HibernateTest {
+
+    @BeforeAll
+    static void setupAll() {
+        setupSessionFactory(LotEntity.class, SampleEntity.class, HarvestEntity.class);
+    }
+
+    private static <E> CursorResult<E> page(EntityManager entityManager, Class<E> type, @Nullable String token, int size, Sort sort) {
+        return EntityQueries.of(type).scroll(new TestContext<>(entityManager, (builder, root) -> List.of(), Map.of()), null, null, Cursor.of(token, size, sort));
+    }
+
+    /**
+     * Walks an ordering to its last page then back to its first one, by pages of each size, checking that either walk
+     * returns what a query without pages does.
+     */
+    private static <E> void assertWalked(EntityManager entityManager, Class<E> type, Sort sort) {
+        List<E> expected = EntityQueries.of(type)
+                .search(new TestContext<>(entityManager, (builder, root) -> List.of(), Map.of()), null, null, Pageable.sortedBy(sort))
+                .items();
+
+        for (int size = 1; size <= expected.size(); size++) {
+            CursorResult<E> page = page(entityManager, type, null, size, sort);
+            List<E> forward = new ArrayList<>(page.items());
+            // Either walk is bounded one item past the whole list, so that one that never ends fails the test rather
+            // than hangs it
+            while (page.hasNext() && forward.size() <= expected.size()) {
+                page = page(entityManager, type, page.next(), size, sort);
+                forward.addAll(page.items());
+            }
+            assertThat(forward).as("walking %s forward by pages of %d", sort, size).containsExactlyElementsOf(expected);
+
+            List<E> backward = new ArrayList<>(page.items());
+            while (page.hasPrevious() && backward.size() <= expected.size()) {
+                page = page(entityManager, type, page.previous(), size, sort);
+                backward.addAll(0, page.items());
+            }
+            assertThat(backward).as("walking %s backward by pages of %d", sort, size).containsExactlyElementsOf(expected);
+        }
+    }
+
+    /**
+     * Adds cents to every price, as another application writing decimals would: 1234567.89 has more digits than the
+     * seven a {@code Float} holds, and reads back as 1234567.9.
+     */
+    private void addCents() {
+        runInTransaction(entityManager -> entityManager.createNativeQuery("update lot set price = price + 0.89").executeUpdate());
+    }
+
+    @ParameterizedTest(name = "ordered by {0}")
+    @ValueSource(strings = {"price", "-price", "-price,farm", "farm,price"})
+    @DisplayName("walks the rows sharing a decimal a float cannot hold")
+    void walksOnADecimalReadAsAFloat(String sort) {
+        persist(lot("Finca", 1_234_567), lot("Hacienda", 1_234_567), lot("Finca", 1_234_567), lot("Estate", 9), lot("Finca", 1_234_567), lot("Estate", 9_876_543));
+        addCents();
+
+        runInTransaction(entityManager -> assertWalked(entityManager, LotEntity.class, Sort.parse(sort)));
+    }
+
+    @ParameterizedTest(name = "ordered by {0}")
+    @ValueSource(strings = {"moisture", "-moisture"})
+    @DisplayName("walks the rows sharing a real number, which PostgreSQL gives in another form once a statement ran five times")
+    void walksOnARealReadAsADouble(String sort) {
+        persist(Stream.generate(() -> lot("Finca", 1)).limit(8).peek(lot -> lot.setMoisture(11.3)).toArray());
+
+        runInTransaction(entityManager -> assertWalked(entityManager, LotEntity.class, Sort.parse(sort)));
+    }
+
+    @ParameterizedTest(name = "ordered by {0}")
+    @ValueSource(strings = {"lot.price", "-lot.price", "lot.price,-id.taster"})
+    @DisplayName("walks the rows of a composite identifier sharing such a key behind an association")
+    void walksOnAKeyBehindAnAssociation(String sort) {
+        LotEntity lot = lot("Finca", 1_234_567);
+        LotEntity cheaper = lot("Estate", 9);
+        persist(lot, cheaper, sample("Ada", 1, lot), sample("Ada", 2, lot), sample("Grace", 1, lot), sample("Grace", 2, cheaper), sample("Grace", 3, lot));
+        addCents();
+
+        runInTransaction(entityManager -> assertWalked(entityManager, SampleEntity.class, Sort.parse(sort)));
+    }
+
+    @ParameterizedTest(name = "ordered by {0}")
+    @ValueSource(strings = {"farm", "-farm", "kilograms,farm"})
+    @DisplayName("walks an identifier spread over several attributes")
+    void walksOnAnIdentifierClass(String sort) {
+        persist(Stream.of("Annex", "co-op", "coat", "coop")
+                .flatMap(farm -> Stream.of(harvest(new HarvestId(farm, 1, 2024)), harvest(new HarvestId(farm, 2, 2024))))
+                .toArray());
+
+        runInTransaction(entityManager -> assertWalked(entityManager, HarvestEntity.class, Sort.parse(sort)));
+    }
+
+    @ParameterizedTest(name = "ordered by {0}")
+    @ValueSource(strings = {"farm", "-farm"})
+    @DisplayName("walks names the database orders by other rules than it compares them to a parameter")
+    void walksOnNames(String sort) {
+        // Unicode rules ignore a hyphen or an apostrophe at first, those of a varchar column of SQL Server do not
+        persist(Stream.of("co-op", "coat", "coop", "Coop", "O'Brien", "Obama", "Anne-Marie", "Annemarie", "Annex", "Élodie", "eva", "Zoë")
+                .map(farm -> lot(farm, 1))
+                .toArray());
+
+        runInTransaction(entityManager -> assertWalked(entityManager, LotEntity.class, Sort.parse(sort)));
+    }
+
+    @ParameterizedTest(name = "ordered by {0}")
+    @ValueSource(strings = {"roastedAt", "-roastedAt", "roastedAt,-farm"})
+    @DisplayName("walks a time kept along with its offset, in two columns that not every database compares with a subquery")
+    void walksOnATimeWithItsOffset(String sort) {
+        OffsetDateTime midnight = OffsetDateTime.of(2024, 1, 1, 0, 0, 0, 0, UTC);
+        persist(Stream.of(midnight, midnight.plusHours(1), midnight.withOffsetSameInstant(ofHours(-5)), midnight, midnight.minusHours(1), midnight.withOffsetSameInstant(ofHours(2)))
+                .map(roastedAt -> {
+                    LotEntity lot = lot("Finca", 1);
+                    lot.setRoastedAt(roastedAt);
+                    return lot;
+                })
+                .toArray());
+
+        runInTransaction(entityManager -> assertWalked(entityManager, LotEntity.class, Sort.parse(sort)));
+    }
+
+    @ParameterizedTest(name = "before statement {0}: {1}")
+    @CsvSource({
+            "1, delete from Lot where farm = 'Bella'",
+            "2, delete from Lot where farm = 'Bella'",
+            "1, update Lot set farm = 'Zorro' where farm = 'Bella'",
+            "2, update Lot set farm = 'Zorro' where farm = 'Bella'"})
+    @DisplayName("goes on from the token once the row it was issued for is deleted or changed, even while the page is read")
+    void goesOnFromTheToken(int statement, String change) {
+        persist(lot("Annex", 1), lot("Bella", 1), lot("Carmen", 1), lot("Delta", 1), lot("Estate", 1));
+        Sort sort = Sort.parse("farm");
+        String token = inTransaction(entityManager -> page(entityManager, LotEntity.class, null, 2, sort)).next();
+        AtomicInteger sent = new AtomicInteger();
+        UnaryOperator<String> inspector = sql -> {
+            if (sent.incrementAndGet() == statement) {
+                runInTransaction(entityManager -> entityManager.createQuery(change).executeUpdate());
+            }
+            return sql;
+        };
+
+        try (Session session = sessionFactory.withOptions().statementInspector(inspector).openSession()) {
+            CursorResult<LotEntity> second = session.fromTransaction(transaction -> page(session, LotEntity.class, token, 2, sort));
+            assertThat(second.items()).extracting(LotEntity::getFarm).containsExactly("Carmen", "Delta");
+        }
+    }
+
+    @ParameterizedTest(name = "{1} for a page ordered by {0}")
+    @CsvSource({"id, 1", "bags, 1", "organic, 1", "reference, 1", "roastedAt, 1", "farm, 2", "price, 2", "shippedAt, 2", "washed, 2"})
+    @DisplayName("reads the row a page starts after for a key that may not read back as it is stored, and for no other")
+    void readsTheBoundaryRowWhenNeeded(String property, int expected) {
+        persist(lot("Finca", 1), lot("Finca", 1));
+        Sort sort = Sort.parse(property);
+
+        runInTransaction(entityManager -> {
+            CursorResult<LotEntity> first = page(entityManager, LotEntity.class, null, 1, sort);
+            recordStatements();
+
+            assertThat(page(entityManager, LotEntity.class, first.next(), 1, sort).items()).hasSize(1);
+            assertThat(statements()).hasSize(expected);
+        });
+    }
+
+    @Test
+    @DisplayName("walks a datetime column, whose fractions of a second SQL Server compares to more digits than it returns")
+    @EnabledIfSystemProperty(named = "database", matches = "sqlserver")
+    void walksOnADatetime() {
+        runInTransaction(entityManager -> entityManager.createNativeQuery("alter table lot alter column shippedAt datetime not null").executeUpdate());
+        persist(Stream.of(3, 3, 7, 7, 7, 10, 13)
+                .map(milliseconds -> {
+                    LotEntity lot = lot("Finca", 1);
+                    lot.setShippedAt(LocalDateTime.of(2024, 1, 1, 0, 0, 0, milliseconds * 1_000_000));
+                    return lot;
+                })
+                .toArray());
+
+        runInTransaction(entityManager -> {
+            assertWalked(entityManager, LotEntity.class, Sort.parse("shippedAt"));
+            assertWalked(entityManager, LotEntity.class, Sort.parse("-shippedAt"));
+        });
+    }
+
+}

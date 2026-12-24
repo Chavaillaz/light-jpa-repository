@@ -13,6 +13,8 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 @DisplayName("Cursors")
 class CursorsTest {
@@ -29,7 +31,7 @@ class CursorsTest {
     /**
      * A minimal bean, whose record accessor is read back by the reflective key reader.
      */
-    private record Bean(String name) {
+    private record Bean(@Nullable String name) {
     }
 
     @Nested
@@ -134,7 +136,7 @@ class CursorsTest {
         @DisplayName("reports a preceding page as soon as a position was requested")
         void reportsAPrecedingPage() {
             CursorResult<Bean> result = Cursors.toResult(
-                    CODEC, BEANS.subList(0, 2), Cursor.first(3, SORT), SORT, position(List.of("Arabica"), false), CursorKeyCodec.DEFAULT);
+                    CODEC, BEANS.subList(0, 2), Cursor.first(3, SORT), SORT, position(List.of("A"), false), CursorKeyCodec.DEFAULT);
 
             assertThat(result.hasPrevious()).isTrue();
             assertThat(result.previous()).isNotBlank();
@@ -197,16 +199,27 @@ class CursorsTest {
             assertThat(CODEC.decode(result.previous())).isEqualTo(position(List.of("Robusta"), true));
         }
 
-        @Test
-        @DisplayName("refuses a page issuing the very position it was requested with, in either direction")
-        void refusesAPageThatCannotAdvance() {
+        @ParameterizedTest(name = "at {0}")
+        @ValueSource(strings = {"Arabica", "Liberica", "Robusta", "Excelsa"})
+        @DisplayName("refuses a page holding the row it was requested after, wherever it came back, in either direction")
+        void refusesAPageThatCannotAdvance(String boundary) {
             // The seek predicate excludes the boundary row: only a key reading back as another value brings it back
             assertThatIllegalStateException()
-                    .isThrownBy(() -> Cursors.toResult(CODEC, BEANS, Cursor.first(3, SORT), SORT, position(List.of("Robusta"), false), CursorKeyCodec.DEFAULT))
+                    .isThrownBy(() -> Cursors.toResult(CODEC, BEANS, Cursor.first(3, SORT), SORT, position(List.of(boundary), false), CursorKeyCodec.DEFAULT))
                     .withMessageContaining("cannot advance past its boundary row");
             assertThatIllegalStateException()
-                    .isThrownBy(() -> Cursors.toResult(CODEC, BEANS, Cursor.first(3, SORT), SORT, position(List.of("Robusta"), true), CursorKeyCodec.DEFAULT))
+                    .isThrownBy(() -> Cursors.toResult(CODEC, BEANS, Cursor.first(3, SORT), SORT, position(List.of(boundary), true), CursorKeyCodec.DEFAULT))
                     .withMessageContaining("cannot advance past its boundary row");
+        }
+
+        @Test
+        @DisplayName("accepts a row no token can be issued for, as long as none has to be")
+        void acceptsAnUnusableKeyWithinAPage() {
+            List<Bean> beans = List.of(new Bean("Arabica"), new Bean(null), new Bean("Robusta"));
+
+            CursorResult<Bean> result = Cursors.toResult(CODEC, beans, Cursor.first(3, SORT), SORT, position(List.of("A"), false), CursorKeyCodec.DEFAULT);
+
+            assertThat(result.items()).containsExactlyElementsOf(beans);
         }
 
         @Test
