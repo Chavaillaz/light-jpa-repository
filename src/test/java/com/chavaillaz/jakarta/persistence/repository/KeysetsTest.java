@@ -184,11 +184,13 @@ class KeysetsTest extends HibernateTest {
         assertThat(statements())
                 .singleElement(as(STRING))
                 .as("the price is descending, so the rows after the boundary one cost at most its price")
-                .contains("price<=?");
+                .contains("price<=?")
+                .as("given a second range to choose from, Oracle reads and sorts every row it holds")
+                .doesNotContain("price<?");
     }
 
     @Test
-    @DisplayName("parses each key of the boundary row once, however many conjunctions compare it")
+    @DisplayName("parses each key of the boundary row once, however many times it is compared")
     void parsesEachKeyOnce() {
         List<String> parsed = new ArrayList<>();
         CursorKeyCodec counting = new CursorKeyCodec() {
@@ -209,7 +211,7 @@ class KeysetsTest extends HibernateTest {
         Keysets.seek(builder, root, Sort.parse("price,strength,name,id"), List.of("42.00", "5", KONA, "1"), counting);
 
         assertThat(parsed)
-                .as("the price is compared in all four conjunctions, and a number costs the square of its length to parse")
+                .as("the price is compared twice, and a number costs the square of its length to parse")
                 .containsExactly("42.00", "5", KONA, "1");
     }
 

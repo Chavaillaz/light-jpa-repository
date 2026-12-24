@@ -112,10 +112,9 @@ public final class CursorValues {
     /**
      * Gets the epoch millisecond count of a date key, refusing the finer precision a {@link Timestamp} may carry.
      * <p>
-     * Truncating it would issue a key strictly before the boundary row itself, which the seek predicate would
-     * then return again, so that the walk would never advance. Order on an attribute mapped to {@link Instant} or
-     * to {@link LocalDateTime}, whose keys carry their nanoseconds, or teach that precision to a
-     * {@link CursorKeyCodec}.
+     * Truncating it would issue a key strictly before the boundary row itself, from which the walk would return rows
+     * again once that row is deleted or changed. Order on an attribute mapped to {@link Instant} or to
+     * {@link LocalDateTime}, whose keys carry their nanoseconds, or teach that precision to a {@link CursorKeyCodec}.
      *
      * @param property The property the value belongs to, used to name it in the error message
      * @param date     The date to read the epoch millisecond count of

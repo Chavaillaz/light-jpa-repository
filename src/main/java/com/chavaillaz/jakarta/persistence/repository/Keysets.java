@@ -3,6 +3,7 @@ package com.chavaillaz.jakarta.persistence.repository;
 import jakarta.persistence.Tuple;
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.CriteriaQuery;
+import jakarta.persistence.criteria.Expression;
 import jakarta.persistence.criteria.From;
 import jakarta.persistence.criteria.Order;
 import jakarta.persistence.criteria.Path;
@@ -17,10 +18,11 @@ import java.util.stream.IntStream;
  * boundary keys of a query from a {@link EntityOrdering#resolveSort(RepositoryContext, Sort) resolved ordering},
  * the attribute paths being resolved by {@link AttributePaths}.
  * <p>
- * The seek predicate is the lexicographic comparison of the ordering keys, emitted as a disjunction of
- * conjunctions, each one adding the equality of one more leading key, behind a redundant bound on the leading key
- * that an index scan can start from:
- * <pre>k1 &gt;= v1 AND ((k1 &gt; v1) OR (k1 = v1 AND k2 &lt; v2) OR (k1 = v1 AND k2 = v2 AND id &gt; v3))</pre>
+ * The seek predicate is the lexicographic comparison of the ordering keys, each one deciding between the rows sharing
+ * the keys before it:
+ * <pre>k1 &gt;= v1 AND (k1 &lt;&gt; v1 OR (k2 &lt;= v2 AND (k2 &lt;&gt; v2 OR id &gt; v3)))</pre>
+ * It bounds the leading key on its own, which an index scan can start from, and compares each key twice at most, a
+ * subquery with its own joins standing for each value once the rows are compared with the stored boundary row.
  * A row value comparison {@code (k1, k2, id) > (v1, v2, v3)} would be shorter, but the criteria API cannot express
  * it, not every database supports it, and it requires every key to share the same direction.
  */
@@ -47,7 +49,11 @@ public final class Keysets {
     }
 
     /**
-     * Builds the predicate keeping only the rows coming strictly after the boundary one.
+     * Builds the predicate keeping only the rows coming strictly after the boundary one, compared with the given values.
+     * <p>
+     * They are a copy of its keys, which the database does not always compare as it orders the column, such as the
+     * {@code Float} read from a decimal one: rows are then missed or returned again, which
+     * {@link EntityQueries#scroll} avoids by comparing them with the stored row.
      *
      * @param criteriaBuilder The builder to use
      * @param root            The root entity of the query
@@ -59,38 +65,53 @@ public final class Keysets {
      *                                  not supported by the given codec
      */
     public static Predicate seek(CriteriaBuilder criteriaBuilder, From<?, ?> root, Sort sort, List<String> values, CursorKeyCodec codec) {
+        return seek(criteriaBuilder, boundsOf(root, sort, values, codec).stream()
+                .map(bound -> bound.compare(criteriaBuilder))
+                .toList());
+    }
+
+    /**
+     * Builds the predicate keeping only the rows coming strictly after the boundary one.
+     *
+     * @param criteriaBuilder The builder to use
+     * @param keys            The comparisons of each ordering key with the one of the boundary row, in the ordering
+     *                        order
+     * @return The corresponding predicate
+     */
+    static Predicate seek(CriteriaBuilder criteriaBuilder, List<Comparison> keys) {
+        Predicate seek = keys.getLast().after();
+        for (Comparison key : keys.reversed().subList(1, keys.size())) {
+            // Bounds the key before telling the boundary row apart: an index scan starts from a bound, but not from the
+            // choice "after, or the same and ...", which makes Oracle read and sort every row left to walk
+            seek = criteriaBuilder.and(key.atOrAfter(), criteriaBuilder.or(key.different(), seek));
+        }
+        return seek;
+    }
+
+    /**
+     * Parses the keys of the boundary row, once each, a number taking a time growing with the square of its length to
+     * parse.
+     *
+     * @param root   The root entity of the query
+     * @param sort   The resolved ordering, already reversed when walking backwards
+     * @param values The textual keys of the boundary row, in the ordering order
+     * @param codec  The codec parsing the textual keys back into the Java type of their attribute
+     * @return The corresponding keys, in the ordering order
+     * @throws IllegalArgumentException if the ordering is empty, if the keys do not match it, or if a key type is
+     *                                  not supported by the given codec
+     */
+    static List<Bound<?>> boundsOf(From<?, ?> root, Sort sort, List<String> values, CursorKeyCodec codec) {
         List<SortCriterion> criteria = sort.criteria();
         if (criteria.isEmpty()) {
-            // An empty disjunction is false, and would silently keep no row at all
+            // Nothing would tell the boundary row from the others
             throw new IllegalArgumentException("Cannot seek without an ordering to compare the boundary row against");
         }
         if (criteria.size() != values.size()) {
             throw new IllegalArgumentException("The cursor does not match the requested ordering");
         }
-
-        // Parsed once each, a key being compared again in every conjunction after its own, and a number taking a time
-        // growing with the square of its length to parse
-        List<Bound<?>> bounds = IntStream.range(0, criteria.size())
+        return IntStream.range(0, criteria.size())
                 .<Bound<?>>mapToObj(index -> Bound.parse(root, criteria.get(index), values.get(index), codec))
                 .toList();
-
-        List<Predicate> disjunction = new ArrayList<>();
-        for (int index = 0; index < bounds.size(); index++) {
-            List<Predicate> conjunction = new ArrayList<>();
-            for (int previous = 0; previous < index; previous++) {
-                conjunction.add(bounds.get(previous).equal(criteriaBuilder));
-            }
-            conjunction.add(bounds.get(index).after(criteriaBuilder));
-            disjunction.add(criteriaBuilder.and(conjunction.toArray(Predicate[]::new)));
-        }
-
-        Predicate seek = criteriaBuilder.or(disjunction.toArray(Predicate[]::new));
-        if (bounds.size() == 1) {
-            return seek;
-        }
-        // Implied by every conjunction, but most databases start no index scan from a disjunction: without it, each page
-        // reads every row ordered before its boundary one
-        return criteriaBuilder.and(bounds.getFirst().atOrAfter(criteriaBuilder), seek);
     }
 
     /**
@@ -157,11 +178,11 @@ public final class Keysets {
      * being silenced.
      *
      * @param <Y>       The type of the ordering key, which must be comparable to be sought on
+     * @param criterion The criterion the key belongs to
      * @param path      The path to the attribute of the key
      * @param value     The key of the boundary row
-     * @param ascending The direction of the criterion the key belongs to
      */
-    private record Bound<Y extends Comparable<? super Y>>(Path<Y> path, Y value, boolean ascending) {
+    record Bound<Y extends Comparable<? super Y>>(SortCriterion criterion, Path<Y> path, Y value) {
 
         /**
          * Parses the textual key of the boundary row for the given criterion.
@@ -176,39 +197,56 @@ public final class Keysets {
          */
         static <Y extends Comparable<? super Y>> Bound<Y> parse(From<?, ?> root, SortCriterion criterion, String value, CursorKeyCodec codec) {
             Path<Y> path = AttributePaths.path(root, criterion.property());
-            return new Bound<>(path, codec.parse(value, AttributePaths.javaTypeOf(path)), criterion.ascending());
+            return new Bound<>(criterion, path, codec.parse(value, AttributePaths.javaTypeOf(path)));
         }
 
         /**
-         * Builds the equality of the ordering key to the key of the boundary row.
+         * Gets the same key for another query, already parsed.
          *
-         * @param builder The builder to use
-         * @return The corresponding predicate
+         * @param root The root entity of the other query
+         * @return The corresponding key
          */
-        Predicate equal(CriteriaBuilder builder) {
-            return builder.equal(path, value);
+        Bound<Y> on(From<?, ?> root) {
+            return new Bound<>(criterion, AttributePaths.path(root, criterion.property()), value);
         }
 
         /**
-         * Builds the strict comparison of the ordering key against the key of the boundary row, in the direction of
-         * the criterion.
+         * Compares the ordering key with the value of the boundary row.
          *
          * @param builder The builder to use
-         * @return The corresponding predicate
+         * @return The corresponding comparisons
          */
-        Predicate after(CriteriaBuilder builder) {
-            return ascending ? builder.greaterThan(path, value) : builder.lessThan(path, value);
+        Comparison compare(CriteriaBuilder builder) {
+            return criterion.ascending()
+                    ? new Comparison(builder.notEqual(path, value), builder.greaterThan(path, value), builder.greaterThanOrEqualTo(path, value))
+                    : new Comparison(builder.notEqual(path, value), builder.lessThan(path, value), builder.lessThanOrEqualTo(path, value));
         }
 
+    }
+
+    /**
+     * Comparisons of an ordering key with the one of the boundary row, in the direction of its criterion.
+     *
+     * @param different The predicate keeping the rows not sharing the key of the boundary row
+     * @param after     The predicate keeping the rows whose key comes strictly after it
+     * @param atOrAfter The predicate keeping the rows whose key comes after it or is the same
+     */
+    record Comparison(Predicate different, Predicate after, Predicate atOrAfter) {
+
         /**
-         * Builds the inclusive comparison of the ordering key against the key of the boundary row, in the direction
-         * of the criterion.
+         * Compares an ordering key with an expression.
          *
-         * @param builder The builder to use
-         * @return The corresponding predicate
+         * @param <Y>       The type of the ordering key
+         * @param builder   The builder to use
+         * @param key       The ordering key
+         * @param boundary  The key of the boundary row
+         * @param ascending The direction of the criterion the key belongs to
+         * @return The corresponding comparisons
          */
-        Predicate atOrAfter(CriteriaBuilder builder) {
-            return ascending ? builder.greaterThanOrEqualTo(path, value) : builder.lessThanOrEqualTo(path, value);
+        static <Y extends Comparable<? super Y>> Comparison of(CriteriaBuilder builder, Expression<Y> key, Expression<Y> boundary, boolean ascending) {
+            return ascending
+                    ? new Comparison(builder.notEqual(key, boundary), builder.greaterThan(key, boundary), builder.greaterThanOrEqualTo(key, boundary))
+                    : new Comparison(builder.notEqual(key, boundary), builder.lessThan(key, boundary), builder.lessThanOrEqualTo(key, boundary));
         }
 
     }

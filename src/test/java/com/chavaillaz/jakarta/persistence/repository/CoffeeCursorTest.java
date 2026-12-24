@@ -66,6 +66,13 @@ class CoffeeCursorTest extends HibernateTest {
         return walk.limit(MENU.size() + 1).map(CoffeeEntity::getName).toList();
     }
 
+    /**
+     * Counts the pages fetched since the statements are recorded, each one being the only statement with an ordering.
+     */
+    private static long pagesFetched() {
+        return statements().stream().filter(statement -> statement.contains("order by")).count();
+    }
+
     @Test
     @DisplayName("walks the whole menu forward, page after page")
     void walksForward() {
@@ -102,13 +109,13 @@ class CoffeeCursorTest extends HibernateTest {
     @Test
     @DisplayName("fetches only the pages a short circuiting operation actually needs")
     void streamsLazily() {
-        statistics().clear();
+        recordStatements();
 
         List<String> names = withRepository(repository ->
                 repository.streamAll(Sort.NONE, 2).limit(3).map(CoffeeEntity::getName).toList());
 
         assertThat(names).containsExactly(BLUE_MOUNTAIN, BOURBON_POINTU, GEISHA);
-        assertThat(statistics().getPrepareStatementCount())
+        assertThat(pagesFetched())
                 .as("the third item is on the second page of two, the third page was never fetched")
                 .isEqualTo(2);
     }
@@ -116,7 +123,7 @@ class CoffeeCursorTest extends HibernateTest {
     @Test
     @DisplayName("fetches only the pages an iterator pulls, and not the whole walk on the first item")
     void streamsLazilyThroughAnIterator() {
-        statistics().clear();
+        recordStatements();
 
         List<String> names = withRepository(repository -> {
             Iterator<CoffeeEntity> coffees = repository.streamAll(Sort.NONE, 2).iterator();
@@ -124,7 +131,7 @@ class CoffeeCursorTest extends HibernateTest {
         });
 
         assertThat(names).containsExactly(BLUE_MOUNTAIN, BOURBON_POINTU, GEISHA);
-        assertThat(statistics().getPrepareStatementCount())
+        assertThat(pagesFetched())
                 .as("the third item is on the second page of two, the two following pages were never fetched")
                 .isEqualTo(2);
     }
@@ -148,13 +155,13 @@ class CoffeeCursorTest extends HibernateTest {
     @Test
     @DisplayName("fetches only the pages a short circuiting operation needs, on a restricted stream too")
     void streamsARestrictedSetLazily() {
-        statistics().clear();
+        recordStatements();
 
         List<String> names = withRepository(repository ->
                 repository.streamFromOrigin(ETHIOPIA, Sort.NONE, 1).limit(2).map(CoffeeEntity::getName).toList());
 
         assertThat(names).containsExactly(HARRAR, SIDAMO);
-        assertThat(statistics().getPrepareStatementCount())
+        assertThat(pagesFetched())
                 .as("two pages of one, the third was never fetched")
                 .isEqualTo(2);
     }

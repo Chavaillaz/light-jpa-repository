@@ -6,7 +6,9 @@ import jakarta.persistence.criteria.From;
 import jakarta.persistence.criteria.Join;
 import jakarta.persistence.criteria.Path;
 import jakarta.persistence.metamodel.EmbeddableType;
+import jakarta.persistence.metamodel.EntityType;
 import jakarta.persistence.metamodel.SingularAttribute;
+import jakarta.persistence.metamodel.Type;
 import java.lang.reflect.AccessibleObject;
 import java.lang.reflect.Field;
 import java.lang.reflect.InaccessibleObjectException;
@@ -17,7 +19,12 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
 import org.hibernate.Hibernate;
+import org.hibernate.metamodel.model.domain.BasicDomainType;
 import org.hibernate.query.sqm.tree.domain.SqmPath;
+import org.hibernate.type.BasicType;
+import org.hibernate.type.ConvertedBasicType;
+import org.hibernate.type.SqlTypes;
+import org.hibernate.type.descriptor.jdbc.JdbcType;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -129,6 +136,35 @@ public final class AttributePaths {
      */
     static <Y> Class<? extends Y> javaTypeOf(Path<Y> path) {
         return ((SqmPath<Y>) path).getResolvedModel().getExpressibleJavaType().getJavaTypeClass();
+    }
+
+    /**
+     * Checks that the attribute a path reaches reads back as the very value the database stores and compares, which
+     * only an integer, a boolean and a UUID do by nature: any other type may hold fewer digits than its column, or be
+     * compared by other rules once it is sent as a parameter, and a converter turns it into whatever it likes.
+     *
+     * @param path The path to the attribute
+     * @return {@code true} if the value read is the stored one, {@code false} if it may not be
+     */
+    static boolean isExact(Path<?> path) {
+        if (!(((SqmPath<?>) path).getResolvedModel().getPathType() instanceof BasicType<?> type) || type instanceof ConvertedBasicType<?>) {
+            return false;
+        }
+        JdbcType column = type.getJdbcType();
+        return column.isInteger() || column.isBoolean() || column.getDefaultSqlTypeCode() == SqlTypes.UUID;
+    }
+
+    /**
+     * Checks that the attribute a path reaches is kept in a single column, unlike an embeddable, an association to an
+     * entity with a composite identifier, or a time stored along with its offset.
+     *
+     * @param path The path to the attribute
+     * @return {@code true} if the attribute is kept in a single column, {@code false} otherwise
+     */
+    static boolean isSingleColumn(Path<?> path) {
+        Type<?> type = ((SqmPath<?>) path).getResolvedModel().getPathType();
+        // Before Hibernate 7.4, the type of an attribute declared with a primitive one is no BasicType
+        return (type instanceof EntityType<?> entity ? entity.getIdType() : type) instanceof BasicDomainType<?>;
     }
 
     /**

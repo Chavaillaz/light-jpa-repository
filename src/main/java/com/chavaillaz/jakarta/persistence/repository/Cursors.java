@@ -88,12 +88,12 @@ public final class Cursors {
      * @param position     The requested position, or {@code null} for the first page
      * @param keyCodec     The codec formatting the ordering keys of the boundary rows into the tokens
      * @return The corresponding page, with the tokens of the surrounding ones
-     * @throws IllegalStateException if the page would issue the very position it was requested with, which only a
-     *                               key reading back as another value than the one written brings about
+     * @throws IllegalStateException if the page holds the very row it was requested after, which only a key reading
+     *                               back as another value than the one written brings about
      * @see Keysets#valuesOf(Object, Sort, CursorKeyCodec)
      */
     public static <T> CursorResult<T> toResult(CursorCodec codec, List<T> fetched, Cursor cursor, Sort resolvedSort, @Nullable CursorPosition position, CursorKeyCodec keyCodec) {
-        // Read lazily, so that only the boundary rows are reflected upon
+        // Read lazily, the first page needing the keys of its last row only
         List<Supplier<List<String>>> keys = fetched.stream()
                 .<Supplier<List<String>>>map(item -> () -> Keysets.valuesOf(item, resolvedSort, keyCodec))
                 .toList();
@@ -115,8 +115,8 @@ public final class Cursors {
      * @param resolvedSort The resolved ordering the tokens are issued for
      * @param position     The requested position, or {@code null} for the first page
      * @return The corresponding page, with the tokens of the surrounding ones
-     * @throws IllegalStateException if the page would issue the very position it was requested with, which only a
-     *                               key reading back as another value than the one written brings about
+     * @throws IllegalStateException if the page holds the very row it was requested after, which only a key reading
+     *                               back as another value than the one written brings about
      */
     public static <T> CursorResult<T> toResult(CursorCodec codec, List<T> fetched, List<Supplier<List<String>>> keys, Cursor cursor, Sort resolvedSort, @Nullable CursorPosition position) {
         boolean backward = isBackward(position);
@@ -148,10 +148,10 @@ public final class Cursors {
         List<String> nextKeys = hasNext ? boundaries.getLast().get() : null;
         List<String> previousKeys = hasPrevious ? boundaries.getFirst().get() : null;
 
-        if (position != null && position.values().equals(backward ? previousKeys : nextKeys)) {
+        if (position != null && keys.stream().anyMatch(row -> isBoundary(position, row))) {
             // The identifier ends every ordering, so these are the keys of the boundary row itself, which the seek
             // predicate excludes: it only came back through keys that do not read back as they were written, and the
-            // page would issue the very token it was requested with, forever
+            // walk would return it twice, or never leave it
             throw new IllegalStateException("The cursor cannot advance past its boundary row, whose ordering keys do not read back as they were written");
         }
 
@@ -212,6 +212,22 @@ public final class Cursors {
         } catch (NoSuchAlgorithmException e) {
             // Every Java platform is required to provide SHA-256
             throw new IllegalStateException("The SHA-256 digest the cursor fingerprints are computed with is missing", e);
+        }
+    }
+
+    /**
+     * Checks that a row is the boundary one, holding the very keys the position carries.
+     *
+     * @param position The requested position
+     * @param keys     The textual ordering keys of the row
+     * @return {@code true} if the row is the boundary one, {@code false} otherwise
+     */
+    static boolean isBoundary(CursorPosition position, Supplier<List<String>> keys) {
+        try {
+            return position.values().equals(keys.get());
+        } catch (IllegalArgumentException e) {
+            // A key no token can carry, which is only refused once a token has to
+            return false;
         }
     }
 
