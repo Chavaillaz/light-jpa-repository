@@ -516,6 +516,17 @@ protected Optional<CoffeeEntity> claimStrongest(int strength) {
 }
 ```
 
+Under `READ COMMITTED`, what it returns still matches once locked: an entity that no longer does, another transaction
+having changed it while this one was waiting for its lock, is passed over for the next one, its row staying locked until
+the transaction ends. A stricter isolation level may hide what changed in the other rows the criteria read.
+
+Claim before reading the entities in the same transaction: one it already holds is returned in the state it was read
+with, an `OptimisticLockException` being thrown if it is versioned and was changed since. A claim that fails is to be
+made again in another transaction: under a stricter isolation level, most databases refuse to lock a row changed since
+the transaction started, and an entity spread over several tables, or ordered through an association, is locked by a
+statement of its own on most of them, which fails once its row was deleted. A versioned one that another transaction
+changed just before that statement is returned if it still matches, but writing it throws an `OptimisticLockException`.
+
 ## Contributing
 
 A feature request or a bug report is welcome as an issue, and a change as a pull request from a fork.
