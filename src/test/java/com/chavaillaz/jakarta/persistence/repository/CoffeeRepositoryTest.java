@@ -298,6 +298,31 @@ class CoffeeRepositoryTest extends HibernateTest {
         }
 
         @Test
+        @DisplayName("deletes an entity once, whether it is given twice or another deletion already cascades to it")
+        void deletesOnce() {
+            Map<String, CoffeeEntity> menu = inTransaction(Coffees::persistMenu);
+            CoffeeEntity geisha = menu.get(GEISHA);
+            TastingNoteEntity citrus = menu.get(SIDAMO).getNotes().getFirst();
+
+            runInTransaction(entityManager -> {
+                Repository<CoffeeEntity, Long> coffees = new CoffeeRepositoryJpa(entityManager);
+                Repository<TastingNoteEntity, Long> notes = new AbstractRepository<>(entityManager, TastingNoteEntity.class) {
+
+                };
+                CoffeeEntity managed = coffees.getById(geisha.getId());
+                List<TastingNoteEntity> managedNotes = List.copyOf(managed.getNotes());
+
+                coffees.deleteAll(List.of(managed, managed, geisha));
+                notes.deleteAll(managedNotes);
+                notes.deleteAll(geisha.getNotes());
+                // The reference is deleted without being loaded
+                notes.deleteAll(List.of(notes.getReference(citrus.getId()), citrus));
+            });
+
+            runInTransaction(entityManager -> assertThat(new CoffeeRepositoryJpa(entityManager).existsById(geisha.getId())).isFalse());
+        }
+
+        @Test
         @DisplayName("rejects deleting a transient entity")
         void rejectsDeletingATransientEntity() {
             runInTransaction(entityManager -> {

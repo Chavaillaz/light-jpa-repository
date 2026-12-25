@@ -28,7 +28,10 @@ import java.util.stream.Stream;
 import org.hibernate.BatchSize;
 import org.hibernate.Session;
 import org.hibernate.SessionCheckMode;
+import org.hibernate.engine.spi.EntityKey;
+import org.hibernate.engine.spi.PersistenceContext;
 import org.hibernate.engine.spi.SessionFactoryImplementor;
+import org.hibernate.engine.spi.SharedSessionContractImplementor;
 import org.hibernate.query.restriction.Restriction;
 import org.jspecify.annotations.Nullable;
 
@@ -930,11 +933,42 @@ public abstract class AbstractRepository<E extends Identifiable<I>, I> implement
 
     @Override
     public void delete(E entity) {
+        if (isAlreadyDeleted(entity)) {
+            return;
+        }
+
         E managedEntity = reattach(entity);
         if (managedEntity != entity) {
             requireCurrentVersion(entity, managedEntity);
         }
         entityManager.remove(managedEntity);
+    }
+
+    /**
+     * Checks whether the persistence context is about to delete the given entity, which was then given twice or had
+     * the deletion of another entity cascaded to it. Until the next flush, neither does the entity manager contain it
+     * nor does a lookup find it, although its row is still there.
+     *
+     * @param entity The entity the caller asked to delete, or a detached copy of it
+     * @return {@code true} if it is already scheduled for removal, {@code false} otherwise
+     * @throws OptimisticLockException if the entity is versioned and the detached copy carries another version
+     */
+    private boolean isAlreadyDeleted(E entity) {
+        I id = entity.getId();
+        if (id == null || entityManager.contains(entity)) {
+            return false;
+        }
+
+        SharedSessionContractImplementor session = entityManager.unwrap(SharedSessionContractImplementor.class);
+        EntityKey key = session.generateEntityKey(id, session.getFactory().getMappingMetamodel().getEntityDescriptor(entityType));
+        PersistenceContext persistenceContext = session.getPersistenceContext();
+        Object held = persistenceContext.getEntity(key);
+        if (entityType.isInstance(held) && !entityManager.contains(held)) {
+            requireCurrentVersion(entity, entityType.cast(held));
+            return true;
+        }
+        // A reference is deleted without being loaded when nothing but its row depends on it
+        return persistenceContext.containsDeletedUnloadedEntityKey(key);
     }
 
     /**
