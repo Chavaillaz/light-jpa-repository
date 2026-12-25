@@ -26,6 +26,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import com.chavaillaz.jakarta.persistence.repository.example.BeanBatchEntity;
 import com.chavaillaz.jakarta.persistence.repository.example.CoffeeEntity;
 import com.chavaillaz.jakarta.persistence.repository.example.RoasterEntity;
+import com.chavaillaz.jakarta.persistence.repository.example.StockEntity;
 import com.chavaillaz.jakarta.persistence.repository.example.TastingNoteEntity;
 import com.chavaillaz.jakarta.persistence.repository.example.TerroirEntity;
 
@@ -47,7 +48,7 @@ class EntityOrderingTest extends HibernateTest {
 
     @BeforeAll
     static void setupAll() {
-        setupSessionFactory(CoffeeEntity.class, RoasterEntity.class, TastingNoteEntity.class, BeanBatchEntity.class, TerroirEntity.class);
+        setupSessionFactory(CoffeeEntity.class, RoasterEntity.class, TastingNoteEntity.class, BeanBatchEntity.class, TerroirEntity.class, StockEntity.class);
     }
 
     @BeforeEach
@@ -110,6 +111,14 @@ class EntityOrderingTest extends HibernateTest {
         void acceptsAnAlreadyResolvedPath() {
             RepositoryContext<CoffeeEntity> context = context(Map.of("roaster", "roaster.name"), BY_NAME);
             assertThat(ordering().resolveProperty(context, "roaster.name")).isEqualTo("roaster.name");
+        }
+
+        @Test
+        @DisplayName("prefers a declared property to the path another one targets, both being spelled alike")
+        void prefersTheDeclaredProperty() {
+            RepositoryContext<CoffeeEntity> context = context(Map.of("name", "roaster.name", "label", "name"), BY_NAME);
+            assertThat(ordering().resolveProperty(context, "name")).isEqualTo("roaster.name");
+            assertThat(ordering().resolveProperty(context, "label")).isEqualTo("name");
         }
 
         @Test
@@ -263,6 +272,18 @@ class EntityOrderingTest extends HibernateTest {
         }
 
         @Test
+        @DisplayName("spreads a nested identifier down to basic attributes, an association over the identifier of its target")
+        void spreadsANestedIdentifier() {
+            RepositoryContext<StockEntity> context =
+                    new TestContext<>(entityManager, (builder, root) -> List.of(), emptyMap());
+
+            assertThat(EntityOrdering.of(StockEntity.class).resolveSort(context, Sort.NONE).toString())
+                    .isEqualTo("id.batch.id.batchNumber,id.batch.id.roasterCode,id.place.aisle,id.place.rack");
+            assertThat(EntityOrdering.of(StockEntity.class).resolveSort(context, Sort.parse("-id.batch.id.roasterCode")).toString())
+                    .isEqualTo("-id.batch.id.roasterCode,id.batch.id.batchNumber,id.place.aisle,id.place.rack");
+        }
+
+        @Test
         @DisplayName("resolves an attribute named with letters beyond ASCII, as a Java identifier may be")
         void resolvesAnAttributeNamedBeyondAscii() {
             RepositoryContext<TerroirEntity> context =
@@ -320,6 +341,17 @@ class EntityOrderingTest extends HibernateTest {
         void doesNotDuplicateTheIdentifier() {
             assertThat(namesOf(ordering().buildOrders(openContext(), root, Sort.parse("-id"))))
                     .containsExactly("-id");
+        }
+
+        @Test
+        @DisplayName("does not append twice the part of an identifier it is already ordered on, even behind an association")
+        void doesNotDuplicateAPartOfTheIdentifier() {
+            RepositoryContext<StockEntity> context =
+                    new TestContext<>(entityManager, (builder, root) -> List.of(), emptyMap());
+            Root<StockEntity> stock = entityManager.getCriteriaBuilder().createQuery(StockEntity.class).from(StockEntity.class);
+
+            assertThat(namesOf(EntityOrdering.of(StockEntity.class).buildOrders(context, stock, Sort.parse("-id.batch.id.roasterCode"))))
+                    .containsExactly("-id.batch.id.roasterCode", "id.batch.id.batchNumber", "id.place.aisle", "id.place.rack");
         }
 
         @Test

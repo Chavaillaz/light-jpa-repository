@@ -46,12 +46,11 @@ public final class CursorValues {
     private static final int MAX_DECIMAL_SCALE = 131_072;
 
     /**
-     * Longest text a decimal or integer key may be parsed from, room enough for the 131 072 digits the widest
-     * database numeric type holds before its decimal point, the 16 383 it holds after, a sign and an exponent:
-     * parsing a number takes the square of its length, and a forged key of a million digits would otherwise spend
-     * twenty seconds of processor time.
+     * Longest text a decimal or integer key may be parsed from, far more than the digits of any column worth ordering
+     * on: parsing a number takes the square of its length, which binding it to a statement then takes several times
+     * over, and a forged key of 150 000 digits would otherwise spend several seconds of processor time.
      */
-    private static final int MAX_NUMBER_LENGTH = 150_000;
+    private static final int MAX_NUMBER_LENGTH = 5_000;
 
     private static final Map<Class<?>, Function<String, Object>> PARSERS = Map.ofEntries(
             Map.entry(String.class, value -> value),
@@ -248,7 +247,7 @@ public final class CursorValues {
 
     private static void requireParsableLength(String number) {
         if (number.length() > MAX_NUMBER_LENGTH) {
-            // Refused before the parser spends the square of the length on it
+            // Refused before the parser, then the driver binding it, spend the square of the length on it
             throw new IllegalArgumentException("Expected a number of at most %d characters, got %d".formatted(MAX_NUMBER_LENGTH, number.length()));
         }
     }

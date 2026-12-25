@@ -7,6 +7,7 @@ import jakarta.persistence.criteria.Join;
 import jakarta.persistence.criteria.Path;
 import jakarta.persistence.metamodel.EmbeddableType;
 import jakarta.persistence.metamodel.EntityType;
+import jakarta.persistence.metamodel.ManagedType;
 import jakarta.persistence.metamodel.SingularAttribute;
 import jakarta.persistence.metamodel.Type;
 import java.lang.reflect.AccessibleObject;
@@ -21,6 +22,7 @@ import java.util.regex.Pattern;
 import org.hibernate.Hibernate;
 import org.hibernate.metamodel.model.domain.BasicDomainType;
 import org.hibernate.query.sqm.tree.domain.SqmPath;
+import org.hibernate.query.sqm.tree.from.SqmFrom;
 import org.hibernate.type.BasicType;
 import org.hibernate.type.ConvertedBasicType;
 import org.hibernate.type.SqlTypes;
@@ -77,7 +79,7 @@ public final class AttributePaths {
 
         Path<?> path = from;
         for (int index = 0; index < attributes.length; index++) {
-            path = step(path, attributes[index], index < attributes.length - 1);
+            path = step(path, attributes, index);
         }
         return (Path<Y>) path;
     }
@@ -90,27 +92,49 @@ public final class AttributePaths {
      * derived from the same query without its {@code order by} clause, still includes them. An intermediate
      * embeddable is joined as well, which costs no join in the emitted SQL, since only a {@link From} can be left
      * joined to reach an association behind it. A join the query already has is reused, see
-     * {@link #reusedJoin(From, String)}.
+     * {@link #reusedJoin(From, String)}, and a path to the identifier of an entity takes none, see
+     * {@link #isIdentifier(Type, String[], int)}.
      *
-     * @param parent       The path to resolve the attribute against
-     * @param attribute    The name of the attribute to resolve
-     * @param intermediate {@code true} when the attribute is not the last one of the path, and is therefore
-     *                     navigated rather than read
+     * @param parent     The path to resolve the attribute against
+     * @param attributes The attributes of the whole path
+     * @param index      The index of the attribute to resolve, navigated rather than read unless it is the last one
      * @return The corresponding path, a join for an intermediate association or embeddable
      * @throws IllegalArgumentException if the attribute does not exist on the parent path
      * @throws IllegalStateException    if the parent path is a basic attribute, which has nothing to dereference
      */
-    static Path<?> step(Path<?> parent, String attribute, boolean intermediate) {
-        Path<?> path = parent.get(attribute);
+    static Path<?> step(Path<?> parent, String[] attributes, int index) {
+        Path<?> path = parent.get(attributes[index]);
 
         // A plural attribute is left on its path for the callers to reject, a join on it duplicating the rows
-        if (intermediate
+        if (index < attributes.length - 1
                 && parent instanceof From<?, ?> owner
                 && path.getModel() instanceof SingularAttribute<?, ?> singular
-                && (singular.isAssociation() || singular.getType() instanceof EmbeddableType<?>)) {
-            return reusedJoin(owner, attribute);
+                && (singular.isAssociation() || singular.getType() instanceof EmbeddableType<?>)
+                && !(((SqmPath<?>) parent).getResolvedModel().getPathType() instanceof EntityType<?> entity && isIdentifier(entity, attributes, index))) {
+            return reusedJoin(owner, attributes[index]);
         }
         return path;
+    }
+
+    /**
+     * Checks that the attributes left to resolve lead to a basic attribute of the identifier of an entity, whose table
+     * holds it whatever is on the way: an association being part of an identifier is kept there as a foreign key, which is
+     * the identifier of its target and is never {@code null}.
+     *
+     * @param type       The type owning the attributes left, the entity itself or what its identifier is nested over
+     * @param attributes The attributes of the whole path
+     * @param index      The index of the first attribute left
+     * @return {@code true} if they lead to an attribute of the identifier, {@code false} otherwise
+     */
+    private static boolean isIdentifier(Type<?> type, String[] attributes, int index) {
+        if (index == attributes.length) {
+            return !(type instanceof ManagedType<?>);
+        }
+        return type instanceof ManagedType<?> owner
+                && owner.getSingularAttributes().stream()
+                        .filter(attribute -> attribute.isId() || owner instanceof EmbeddableType<?>)
+                        .filter(attribute -> attribute.getName().equals(attributes[index]))
+                        .anyMatch(attribute -> isIdentifier(attribute.getType(), attributes, index + 1));
     }
 
     /**
@@ -201,6 +225,9 @@ public final class AttributePaths {
      * Navigates an association through the join the query already has on it, creating a left one only when it has
      * none: whatever its type, the existing join already decides which rows the query returns, and a second one
      * would only join the same table twice.
+     * <p>
+     * A join the query makes under a condition, or treats as a subtype, is left to it: it only reaches some of the
+     * associated entities, as if the others did not exist.
      *
      * @param owner     The root or join owning the association
      * @param attribute The name of the association to navigate
@@ -209,6 +236,7 @@ public final class AttributePaths {
     private static Join<?, ?> reusedJoin(From<?, ?> owner, String attribute) {
         return owner.getJoins().stream()
                 .filter(join -> join.getAttribute().getName().equals(attribute))
+                .filter(join -> join.getOn() == null && ((SqmFrom<?, ?>) join).getSqmTreats().isEmpty())
                 .<Join<?, ?>>map(join -> join)
                 .findFirst()
                 .orElseGet(() -> owner.join(attribute, LEFT));

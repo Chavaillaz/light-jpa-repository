@@ -14,6 +14,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 @DisplayName("Cursors")
@@ -289,6 +290,22 @@ class CursorsTest {
             assertThat(requested)
                     .as("requesting the same page again would restart the walk from the first one")
                     .containsExactly(Cursor.first(2, SORT));
+        }
+
+        @ParameterizedTest(name = "of {1} pages after {0} others")
+        @CsvSource({"0, 1", "1, 2", "5, 3", "3, 7"})
+        @DisplayName("refuses to go round the same pages forever, as keys reading back as other values may make it")
+        void refusesToGoRound(int before, int round) {
+            // The token of a page is its number, the last page of the round handing the one of the first
+            Stream<Bean> stream = Cursors.stream(cursor -> {
+                int following = cursor.token() == null ? 1 : Integer.parseInt(cursor.token()) + 1;
+                return page(BEANS.subList(0, 2), String.valueOf(following < before + round ? following : before));
+            }, SORT, 2);
+
+            // Bounded, so that a walk that never ends fails the test rather than hangs it
+            assertThatIllegalStateException()
+                    .isThrownBy(() -> stream.limit(100).toList())
+                    .withMessageContaining("came back to a page it already fetched");
         }
 
         @Test

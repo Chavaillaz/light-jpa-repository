@@ -287,7 +287,8 @@ runs after that bootstrap — a repository method, not a static initializer.
 It also keeps working when `searchableProperties()` restricts the entity: the resolved path is accepted as long as
 it is the target of some declared property, under whatever public alias — `roaster.name` above is accepted because
 `roaster` maps to it, not because it is spelled out. A metamodel path that is the target of no declared property is
-still rejected, exactly as its public name would be.
+still rejected, exactly as its public name would be, and one spelled like a declared property designates that property:
+had `name` been mapped to `roaster.name`, `SortCriterion.asc(CoffeeEntity_.name)` would sort on the name of the roaster.
 
 Sorting on a nested property navigates the association with a left join, reused across the criteria reaching the
 same association: an entity whose association on the path is `null`, such as a coffee with no roaster, is still
@@ -351,22 +352,27 @@ The `next` and `previous` tokens returned in a `CursorResult` are opaque: send t
 build or parse them yourself. A token is bound to the ordering it was issued for and is rejected if replayed on
 another one. Every ordering key must be a non-nullable, non-collection attribute of a supported type (the primitive
 wrapper types, `String`, `UUID`, the `java.time` types, `Date`, `BigDecimal` and `BigInteger`, and enums), which is
-checked against the mapping on the first page rather than discovered halfway through a walk.
+checked against the mapping on the first page rather than discovered halfway through a walk. An identifier made of
+several attributes counts as that many keys, an association it holds being read as the identifier of its target, such
+as `roaster.id`.
 
 #### What it asks of the database
 
 A page is sought from the row its token was issued for, as the database stores it. The keys the token carries are a
 copy, which does not always compare the way its column is ordered: a `Float` holds fewer digits than a decimal column,
-and SQL Server compares a `datetime` with more digits than it returns, and a `varchar` by the rules of the Unicode
-parameter it is sent. Reading that row takes one more query per page, which an ordering made of integers, booleans and
-UUIDs only does without. Three things are worth knowing:
+a `LocalDateTime` is read an hour late when the clocks of the JVM skip its hour in spring, and SQL Server compares a
+`datetime` with more digits than it returns, and a `varchar` by the rules of the Unicode parameter it is sent. Reading
+that row takes one more query per page, which an ordering made of integers, booleans and UUIDs only does without. Three
+things are worth knowing:
 
 - An index on the ordering keys followed by the identifier, each in the direction of the ordering, spares each page from
   reading the whole table. On SQL Server, a `String` identifier in a `varchar` column is itself only found through its
   index, as by `findById`, with `sendStringParametersAsUnicode=false` in the JDBC URL.
-- Once that row is deleted, or one of its keys changed, the walk goes on from the copy. A key spread over several
-  columns, such as a time stored along with its offset, is always compared with it. Over a column whose values do not
-  compare like their copy, such as those above, the walk may then miss rows, return some of them again, or fail.
+- Once that row is deleted, or one of its keys changed, the walk goes on from the copy, as it does when the identifier
+  itself does not read back as it is stored. A key spread over several columns, such as a time stored along with its
+  offset, is always compared with it. Over a column whose values do not compare like their copy, such as those above,
+  the walk may then miss rows, return some of them again, or fail. `hibernate.type.java_time_use_direct_jdbc=true`
+  settles it for a `LocalDateTime`, which is then read as it is stored.
 - Oracle orders a text by the rules of a language, the one of the locale of the JVM unless a connection sets another
   `NLS_SORT`, which a walk reads before each page and follows. It has to be the same on every connection, and to tell
   the text identifiers apart, which a sort ignoring case or accents may not. No ordinary index serves it either:
@@ -426,9 +432,29 @@ must be consumed within the very same transaction it was obtained from — like 
 querying the persistence context as it is pulled from, so collect it eagerly (`toList()`) before returning it out of
 a transactional method.
 
+Order on keys that the changes you make along the way leave alone: an entity moved ahead of the walk is walked again,
+and a walk ordered on the date of a last modification, which its own changes update, may never end.
+
 Only the fetching is lazy, not the retention: every entity walked stays managed until the transaction ends, so
 walking a whole large table still grows the heap the way loading it at once would. When the point is to avoid
-holding the rows in memory, clear the persistence context periodically or walk the table with a stateless session.
+holding the rows in memory, walk the table with a stateless session, or flush and clear the persistence context at the
+end of each page. Cleared within a page, it would detach the entities still to come and silently lose the changes made
+to them, so let a single constant, at most `Cursor.MAX_SIZE`, give the size of the pages and the moment to clear:
+
+```java
+Iterable<CoffeeEntity> coffees = coffeeRepository.streamAll(Sort.NONE, PAGE_SIZE)::iterator;
+int walked = 0;
+for (CoffeeEntity coffee : coffees) {
+    process(coffee);
+    if (++walked % PAGE_SIZE == 0) {
+        entityManager.flush();
+        entityManager.clear();
+    }
+}
+```
+
+Each page also looks for changes in every entity held, so that small pages make a long walk slow: give a large page size
+or none, in which case the pages of 50 entities a walk starts with turn into pages of 1,000 once it holds 5,000.
 
 Inside a repository, `stream` is the filtered counterpart, walking only the entities matching a restriction or a
 criteria, with the very same laziness and the very same constraints:
@@ -466,12 +492,19 @@ public static Criteria<CoffeeEntity> tasting(String flavour) {
 }
 ```
 
+One with nothing to filter on returns `builder.conjunction()`: `null` is refused, since a `deleteAll` ignoring it
+would delete every entity.
+
 A restriction or a criteria joining a to-many association would return an entity as many times as it has matching
 children. The repository moves such predicates into a correlated `exists` subquery rather than deduplicating the
 rows with a `distinct`: the row is never duplicated in the first place, so the count matches the results, the
 pagination cannot lose a row to a duplicated one, and the ordering stays free to reach a joined attribute — which
 a `select distinct` is not, PostgreSQL and Oracle rejecting an `order by` on an expression outside its select
 list, where H2 and MySQL accept it.
+
+A criteria may fetch what its caller reads next, as `root.fetch(CoffeeEntity_.notes, JoinType.LEFT)` does. A page
+then selects its entities without the fetched collection, whose rows it would otherwise limit instead of them, and
+loads the collection of the entities it returns with a second query. So do a cursor page, a stream and `first`.
 
 For dynamic filtering exposed to the API consumers as query strings, such as `origin==Ethiopia;strength=gt=5`, see
 the [rsql-jpa-repository](https://github.com/chavaillaz/rsql-jpa-repository) extension, built on the very same
@@ -493,7 +526,12 @@ Being a bulk deletion, it is performed by the database and therefore does **not*
 `orphanRemoval`, does not run the `@PreRemove` callbacks and leaves the already loaded entities in the persistence
 context. Use `deleteAll(entities)` or `deleteAllById(ids)` when any of that matters — both load the entities first
 and delete them one by one, exactly as `delete` does. A bulk deletion also has no `from` clause to join, so
-restrict on the attributes of the entity itself, or use a subquery.
+restrict on the attributes of the entity itself, or use a subquery. It loads nothing, so that a criteria fetching
+anything is refused.
+
+**Never restrict a bulk deletion by a collection held in a table of its own**, be it an element collection or an
+association with a join table. Hibernate ORM empties these tables for the matching entities first, and then finds none
+of them to delete: they stay, but what their collections held is lost. Load them for `deleteAll(entities)` instead.
 
 `saveAllInBatches(entities)` is for the bulk loads a plain `saveAll` cannot hold in memory: it flushes the persistence
 context and detaches the saved entities every `batchSize` entities (defaulting to 50, or pass an explicit
@@ -579,10 +617,11 @@ workflow runs the tests on PostgreSQL, SQL Server and Oracle too.
 
 ### Releasing
 
-A release is made by the maintainer, from a clean working tree: `sh release.sh` asks for the version, sets it
-in the POM, and pushes that commit as a tag of the same name. `master` then moves to the next minor version,
-such as `2.2.0-SNAPSHOT` after `2.1.0`, unless it builds a later one already, in a commit of its own to push
-with the next ones: Maven sorts the snapshot of a version before its release.
+A release is made by the maintainer, from a clean working tree of `master` as it is on GitHub, or of the branch
+of an earlier version (such as `2.2.x`): `sh release.sh` asks for the version, sets it in the POM, and pushes
+that commit as a tag of the same name. `master` then moves to the next minor version, such as `2.2.0-SNAPSHOT`
+after `2.1.0`, unless it builds a later one already, in a commit of its own to push before the next release:
+Maven sorts the snapshot of a version before its release.
 Publishing a GitHub release for that tag then starts the [workflow](.github/workflows/maven-publish.yml)
 building, signing and publishing the artifacts to Maven Central, and publishing the JAR to GitHub Packages. The
 same workflow publishes the snapshot of `master` to GitHub Packages once the code quality checks pass on a push,

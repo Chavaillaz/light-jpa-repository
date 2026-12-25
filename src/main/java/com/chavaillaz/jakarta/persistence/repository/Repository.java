@@ -199,15 +199,24 @@ public interface Repository<E extends Identifiable<I>, I> {
      * consumed within the transaction it was obtained from: collect it beforehand to return it from a
      * transactional method.
      * <p>
-     * Only the fetching is lazy, not the retention: every entity walked stays managed until the transaction ends.
-     * Clear the persistence context periodically, or walk the table with a stateless session, when the rows must
-     * not be held in memory.
+     * Only the fetching is lazy, not the retention: every entity walked stays managed until the transaction ends, and
+     * each page first looks for changes in all of them, which makes a long walk by small pages slow. When the rows must
+     * not be held in memory, walk the table with a stateless session, or flush and clear the persistence context at the
+     * end of each page. Cleared within a page, it would detach the entities still to come and lose the changes made to
+     * them.
+     * <p>
+     * An entity whose ordering keys are changed is walked again once it moved ahead of the walk, which may then never
+     * end: order on keys the changes made along the way leave alone.
      *
      * @param sort     The requested ordering, {@link Sort#NONE} to apply the default ordering of the repository
-     * @param pageSize The number of items fetched per underlying page, capped to {@link Cursor#MAX_SIZE}
+     * @param pageSize The number of items fetched per underlying page, capped to {@link Cursor#MAX_SIZE}, or less than
+     *                 1 to give none, as {@link #streamAll(Sort)} does
      * @return The lazy stream of every matching entity, in the requested ordering
      * @throws IllegalArgumentException if the ordering is not usable as a cursor key, raised when the stream is
      *                                  first consumed, nothing being queried until then
+     * @throws IllegalStateException    if the walk comes back to an entity it already went past, which only a key
+     *                                  reading back as another value than the one stored brings about, raised when it
+     *                                  does
      * @see #findAll(Cursor)
      */
     default Stream<E> streamAll(Sort sort, int pageSize) {
@@ -215,25 +224,26 @@ public interface Repository<E extends Identifiable<I>, I> {
     }
 
     /**
-     * Lazily walks all the existing entities of the current repository, applying {@link Cursor#DEFAULT_SIZE}.
+     * Lazily walks all the existing entities of the current repository, by pages of {@link Cursor#DEFAULT_SIZE}
+     * entities at first, then of {@link Cursor#MAX_SIZE} once the persistence context holds 5 000 of them.
      *
      * @param sort The requested ordering, {@link Sort#NONE} to apply the default ordering of the repository
      * @return The lazy stream of every matching entity, in the requested ordering
      * @see #streamAll(Sort, int)
      */
     default Stream<E> streamAll(Sort sort) {
-        return streamAll(sort, Cursor.DEFAULT_SIZE);
+        return streamAll(sort, GrowingPages.NO_SIZE);
     }
 
     /**
-     * Lazily walks all the existing entities of the current repository, following its default ordering and
-     * applying {@link Cursor#DEFAULT_SIZE}.
+     * Lazily walks all the existing entities of the current repository, following its default ordering, by the same
+     * pages as {@link #streamAll(Sort)}.
      *
      * @return The lazy stream of every matching entity
      * @see #streamAll(Sort, int)
      */
     default Stream<E> streamAll() {
-        return streamAll(Sort.NONE, Cursor.DEFAULT_SIZE);
+        return streamAll(Sort.NONE, GrowingPages.NO_SIZE);
     }
 
     /**
@@ -350,7 +360,8 @@ public interface Repository<E extends Identifiable<I>, I> {
     }
 
     /**
-     * Deletes the given entity.
+     * Deletes the given entity, doing nothing when it is already scheduled for removal, such as by the cascade of
+     * another deletion.
      * <p>
      * A detached entity is re-attached with a fresh lookup rather than a merge, so that its local changes are
      * never written, and its version is checked as a merge would check it.

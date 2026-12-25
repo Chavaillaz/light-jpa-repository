@@ -11,6 +11,7 @@ import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.SIDA
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.YIRGACHEFFE;
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.namesOf;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatNullPointerException;
 import static org.hibernate.query.restriction.Restriction.equal;
 import static org.hibernate.query.restriction.Restriction.greaterThan;
 
@@ -20,6 +21,7 @@ import jakarta.persistence.criteria.CriteriaQuery;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
 import java.util.List;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -159,6 +161,20 @@ class CriteriaTest extends HibernateTest {
                         (criteriaBuilder, note) -> criteriaBuilder.equal(note.get(TastingNoteEntity_.flavour), "Citrus")));
 
         assertThat(namesMatching(criteria)).containsExactly(SIDAMO, YIRGACHEFFE);
+    }
+
+    @Test
+    @DisplayName("refuses a criteria returning no predicate, be it combined with others or put on a related entity")
+    void refusesTheAbsenceOfAPredicate() {
+        Criteria<CoffeeEntity> forgetful = (criteriaBuilder, query, root) -> null;
+
+        assertThat(Stream.of(
+                Criteria.anyOf(Criteria.of(equal(CoffeeEntity_.origin, PANAMA)), forgetful),
+                Criteria.allOf(forgetful),
+                Criteria.<CoffeeEntity, TastingNoteEntity>exists(TastingNoteEntity.class, TastingNoteEntity_.COFFEE, (criteriaBuilder, note) -> null)))
+                .allSatisfy(criteria -> assertThatNullPointerException()
+                        .isThrownBy(() -> namesMatching(criteria))
+                        .withMessageContaining("returned no predicate"));
     }
 
     @Test
