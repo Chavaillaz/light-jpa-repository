@@ -177,36 +177,36 @@ class CursorValuesTest {
 
     @ParameterizedTest(name = "a {0} key is refused")
     @ValueSource(classes = {BigDecimal.class, BigInteger.class})
-    @DisplayName("rejects a number key longer than any database holds, rather than parsing it for the square of its length")
+    @DisplayName("rejects a number key longer than any worth ordering on, rather than binding it for the square of its length")
     void rejectsAnExcessivelyLongNumber(Class<?> type) {
-        String value = "9".repeat(150_001);
+        String value = "9".repeat(5_001);
 
         assertThatIllegalArgumentException()
                 .isThrownBy(() -> CursorValues.parse(value, type))
                 .withMessageEndingWith("for type " + type.getName())
                 .havingCause()
-                .withMessage("Expected a number of at most 150000 characters, got 150001");
+                .withMessage("Expected a number of at most 5000 characters, got 5001");
     }
 
     @Test
-    @DisplayName("parses a number key as long as the widest database numeric type holds")
+    @DisplayName("parses back the longest number key it formats")
     void parsesTheLongestNumber() {
-        String widest = "9".repeat(131_072) + "." + "9".repeat(16_383);
+        BigDecimal longest = new BigDecimal("-" + "9".repeat(2_499) + "." + "9".repeat(2_499));
 
-        assertThat(CursorValues.parse(widest, BigDecimal.class).precision()).isEqualTo(147_455);
+        assertThat(CursorValues.parse(CursorValues.format("price", longest), BigDecimal.class)).isEqualTo(longest);
     }
 
     @Test
     @DisplayName("rejects formatting a number key its own parser would refuse")
     void rejectsFormattingAnExcessivelyLongNumber() {
-        BigInteger tooLong = BigInteger.TEN.pow(150_000);
+        BigInteger tooLong = BigInteger.TEN.pow(5_000);
 
         assertThatIllegalArgumentException()
                 .isThrownBy(() -> CursorValues.format("serial", tooLong))
-                .withMessage("Cannot build a cursor on property serial: number of 150001 characters is longer than 150000");
+                .withMessage("Cannot build a cursor on property serial: number of 5001 characters is longer than 5000");
         assertThatIllegalArgumentException()
                 .isThrownBy(() -> CursorValues.format("price", new BigDecimal(tooLong)))
-                .withMessage("Cannot build a cursor on property price: number of 150001 characters is longer than 150000");
+                .withMessage("Cannot build a cursor on property price: number of 5001 characters is longer than 5000");
     }
 
     @Test
