@@ -22,6 +22,7 @@ import java.util.regex.Pattern;
 import org.hibernate.Hibernate;
 import org.hibernate.metamodel.model.domain.BasicDomainType;
 import org.hibernate.query.sqm.tree.domain.SqmPath;
+import org.hibernate.query.sqm.tree.from.SqmFrom;
 import org.hibernate.type.BasicType;
 import org.hibernate.type.ConvertedBasicType;
 import org.hibernate.type.SqlTypes;
@@ -224,6 +225,9 @@ public final class AttributePaths {
      * Navigates an association through the join the query already has on it, creating a left one only when it has
      * none: whatever its type, the existing join already decides which rows the query returns, and a second one
      * would only join the same table twice.
+     * <p>
+     * A join the query makes under a condition, or treats as a subtype, is left to it: it only reaches some of the
+     * associated entities, as if the others did not exist.
      *
      * @param owner     The root or join owning the association
      * @param attribute The name of the association to navigate
@@ -232,6 +236,7 @@ public final class AttributePaths {
     private static Join<?, ?> reusedJoin(From<?, ?> owner, String attribute) {
         return owner.getJoins().stream()
                 .filter(join -> join.getAttribute().getName().equals(attribute))
+                .filter(join -> join.getOn() == null && ((SqmFrom<?, ?>) join).getSqmTreats().isEmpty())
                 .<Join<?, ?>>map(join -> join)
                 .findFirst()
                 .orElseGet(() -> owner.join(attribute, LEFT));
