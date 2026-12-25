@@ -61,6 +61,19 @@ class RoasterVersionTest extends HibernateTest {
     }
 
     @Test
+    @DisplayName("refuses such a copy as well once the row is to be deleted")
+    void refusesAStaleCopyOfADeletedRow() {
+        RoasterEntity stale = detached();
+        withRepository(repository -> repository.getById(identifier).setCountry("Italy"));
+
+        withRepository(repository -> {
+            repository.deleteById(identifier);
+
+            assertThatExceptionOfType(OptimisticLockException.class).isThrownBy(() -> repository.delete(stale));
+        });
+    }
+
+    @Test
     @DisplayName("deletes a copy still carrying the version of the row")
     void deletesACurrentCopy() {
         RoasterEntity current = detached();

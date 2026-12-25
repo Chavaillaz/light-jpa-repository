@@ -350,7 +350,8 @@ public interface Repository<E extends Identifiable<I>, I> {
     }
 
     /**
-     * Deletes the given entity.
+     * Deletes the given entity, doing nothing when it is already scheduled for removal, such as by the cascade of
+     * another deletion.
      * <p>
      * A detached entity is re-attached with a fresh lookup rather than a merge, so that its local changes are
      * never written, and its version is checked as a merge would check it.
