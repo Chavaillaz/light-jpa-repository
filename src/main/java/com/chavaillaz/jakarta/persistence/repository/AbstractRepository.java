@@ -23,6 +23,7 @@ import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Function;
 import java.util.stream.Stream;
 
 import org.hibernate.BatchSize;
@@ -478,7 +479,7 @@ public abstract class AbstractRepository<E extends Identifiable<I>, I> implement
     }
 
     /**
-     * Lazily walks the entities matching the given restriction, applying {@link Cursor#DEFAULT_SIZE}.
+     * Lazily walks the entities matching the given restriction, by the same pages as {@link #streamAll(Sort)}.
      *
      * @param restriction The restriction to apply, {@code null} or {@link Restriction#unrestricted()} to match all
      *                    the entities
@@ -487,7 +488,7 @@ public abstract class AbstractRepository<E extends Identifiable<I>, I> implement
      * @see #stream(Restriction, Criteria, Sort, int)
      */
     protected Stream<E> stream(@Nullable Restriction<? super E> restriction, Sort sort) {
-        return stream(restriction, null, sort, Cursor.DEFAULT_SIZE);
+        return stream(restriction, null, sort, GrowingPages.NO_SIZE);
     }
 
     /**
@@ -515,7 +516,8 @@ public abstract class AbstractRepository<E extends Identifiable<I>, I> implement
      *                    the entities
      * @param criteria    The additional criteria to apply, or {@code null}
      * @param sort        The requested ordering, {@link Sort#NONE} to apply the default ordering of the repository
-     * @param pageSize    The number of items fetched per underlying page, capped to {@link Cursor#MAX_SIZE}
+     * @param pageSize    The number of items fetched per underlying page, capped to {@link Cursor#MAX_SIZE}, or less
+     *                    than 1 to give none, as {@link #streamAll(Sort)} does
      * @return The lazy stream of every matching entity, in the requested ordering
      * @throws IllegalArgumentException if the ordering is not usable as a cursor key, raised when the stream is
      *                                  first consumed, nothing being queried until then
@@ -524,7 +526,24 @@ public abstract class AbstractRepository<E extends Identifiable<I>, I> implement
      *                                  does
      */
     protected Stream<E> stream(@Nullable Restriction<? super E> restriction, @Nullable Criteria<E> criteria, Sort sort, int pageSize) {
-        return Cursors.stream(cursor -> queries().scroll(context(), restriction, criteria, cursor), sort, pageSize);
+        return walk(cursor -> queries().scroll(context(), restriction, criteria, cursor), sort, pageSize);
+    }
+
+    @Override
+    public Stream<E> streamAll(Sort sort, int pageSize) {
+        return walk(this::findAll, sort, pageSize);
+    }
+
+    /**
+     * Lazily walks the pages of a query, which grow along the way when they are given no size.
+     *
+     * @param pages    The page fetcher, which is the query being walked
+     * @param sort     The requested ordering
+     * @param pageSize The number of items fetched per underlying page, or less than 1 to give none
+     * @return The lazy stream of every matching entity, in the requested ordering
+     */
+    private Stream<E> walk(Function<Cursor, CursorResult<E>> pages, Sort sort, int pageSize) {
+        return Cursors.stream(pageSize < 1 ? new GrowingPages<>(pages, entityManager::contains) : pages, sort, pageSize);
     }
 
     @Override
