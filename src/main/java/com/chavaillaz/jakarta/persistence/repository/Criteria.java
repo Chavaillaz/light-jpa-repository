@@ -1,5 +1,7 @@
 package com.chavaillaz.jakarta.persistence.repository;
 
+import static com.chavaillaz.jakarta.persistence.repository.EntityQueries.required;
+
 import jakarta.persistence.criteria.CommonAbstractCriteria;
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.Predicate;
@@ -72,7 +74,7 @@ public interface Criteria<T> {
             return null;
         }
         return (criteriaBuilder, query, root) -> operator.apply(criteriaBuilder, present.stream()
-                .map(criterion -> criterion.toPredicate(criteriaBuilder, query, root))
+                .map(criterion -> required(criterion.toPredicate(criteriaBuilder, query, root)))
                 .toArray(Predicate[]::new));
     }
 
@@ -93,7 +95,7 @@ public interface Criteria<T> {
             Root<R> related = subquery.from(relatedType);
             return criteriaBuilder.exists(subquery.select(criteriaBuilder.literal(1))
                     .where(criteriaBuilder.equal(related.get(backReference), root),
-                            predicate.apply(criteriaBuilder, related)));
+                            required(predicate.apply(criteriaBuilder, related))));
         };
     }
 
@@ -106,6 +108,9 @@ public interface Criteria<T> {
      * This is called more than once per query, what a criteria joins only being known once it is applied, first to
      * a throwaway root: an implementation must be a pure function of its arguments, deriving the predicate from the
      * root it is given and holding no state across calls.
+     * <p>
+     * A criteria with nothing to filter on returns {@link CriteriaBuilder#conjunction()}, the queries refusing
+     * {@code null} rather than matching every entity.
      *
      * @param criteriaBuilder The builder to use to create the predicate
      * @param query           The query being built, to create the subqueries from
