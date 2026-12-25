@@ -179,6 +179,8 @@ public final class Cursors {
      * @param sort     The requested ordering, {@link Sort#NONE} to apply the default ordering of the repository
      * @param pageSize The number of items fetched per underlying page, capped to {@link Cursor#MAX_SIZE}
      * @return The lazy stream of every matching item, in the requested ordering
+     * @throws IllegalStateException if the walk comes back to an item it already went past, which only a key reading
+     *                               back as another value than the one stored brings about, raised when it does
      */
     public static <T> Stream<T> stream(Function<Cursor, CursorResult<T>> pages, Sort sort, int pageSize) {
         // A spliterator of its own, a flat mapped iteration of the pages buffering every one of them as soon as the

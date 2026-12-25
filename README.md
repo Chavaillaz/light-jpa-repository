@@ -360,16 +360,19 @@ as `roaster.id`.
 
 A page is sought from the row its token was issued for, as the database stores it. The keys the token carries are a
 copy, which does not always compare the way its column is ordered: a `Float` holds fewer digits than a decimal column,
-and SQL Server compares a `datetime` with more digits than it returns, and a `varchar` by the rules of the Unicode
-parameter it is sent. Reading that row takes one more query per page, which an ordering made of integers, booleans and
-UUIDs only does without. Three things are worth knowing:
+a `LocalDateTime` is read an hour late when the clocks of the JVM skip its hour in spring, and SQL Server compares a
+`datetime` with more digits than it returns, and a `varchar` by the rules of the Unicode parameter it is sent. Reading
+that row takes one more query per page, which an ordering made of integers, booleans and UUIDs only does without. Three
+things are worth knowing:
 
 - An index on the ordering keys followed by the identifier, each in the direction of the ordering, spares each page from
   reading the whole table. On SQL Server, a `String` identifier in a `varchar` column is itself only found through its
   index, as by `findById`, with `sendStringParametersAsUnicode=false` in the JDBC URL.
-- Once that row is deleted, or one of its keys changed, the walk goes on from the copy. A key spread over several
-  columns, such as a time stored along with its offset, is always compared with it. Over a column whose values do not
-  compare like their copy, such as those above, the walk may then miss rows, return some of them again, or fail.
+- Once that row is deleted, or one of its keys changed, the walk goes on from the copy, as it does when the identifier
+  itself does not read back as it is stored. A key spread over several columns, such as a time stored along with its
+  offset, is always compared with it. Over a column whose values do not compare like their copy, such as those above,
+  the walk may then miss rows, return some of them again, or fail. `hibernate.type.java_time_use_direct_jdbc=true`
+  settles it for a `LocalDateTime`, which is then read as it is stored.
 - Oracle orders a text by the rules of a language, the one of the locale of the JVM unless a connection sets another
   `NLS_SORT`, which a walk reads before each page and follows. It has to be the same on every connection, and to tell
   the text identifiers apart, which a sort ignoring case or accents may not. No ordinary index serves it either:
@@ -428,6 +431,9 @@ A short-circuiting operation such as `limit` or `findFirst` only fetches the pag
 must be consumed within the very same transaction it was obtained from — like `Query#getResultStream()`, it keeps
 querying the persistence context as it is pulled from, so collect it eagerly (`toList()`) before returning it out of
 a transactional method.
+
+Order on keys that the changes you make along the way leave alone: an entity moved ahead of the walk is walked again,
+and a walk ordered on the date of a last modification, which its own changes update, may never end.
 
 Only the fetching is lazy, not the retention: every entity walked stays managed until the transaction ends, so
 walking a whole large table still grows the heap the way loading it at once would. When the point is to avoid

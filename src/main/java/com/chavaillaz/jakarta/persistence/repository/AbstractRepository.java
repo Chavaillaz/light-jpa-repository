@@ -519,6 +519,9 @@ public abstract class AbstractRepository<E extends Identifiable<I>, I> implement
      * @return The lazy stream of every matching entity, in the requested ordering
      * @throws IllegalArgumentException if the ordering is not usable as a cursor key, raised when the stream is
      *                                  first consumed, nothing being queried until then
+     * @throws IllegalStateException    if the walk comes back to an entity it already went past, which only a key
+     *                                  reading back as another value than the one stored brings about, raised when it
+     *                                  does
      */
     protected Stream<E> stream(@Nullable Restriction<? super E> restriction, @Nullable Criteria<E> criteria, Sort sort, int pageSize) {
         return Cursors.stream(cursor -> queries().scroll(context(), restriction, criteria, cursor), sort, pageSize);

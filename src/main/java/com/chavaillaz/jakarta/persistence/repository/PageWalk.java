@@ -28,6 +28,16 @@ final class PageWalk<T> extends Spliterators.AbstractSpliterator<T> {
 
     private Iterator<T> items = Collections.emptyIterator();
 
+    /**
+     * The number of tokens the pages handed so far.
+     */
+    private long tokens;
+
+    /**
+     * One of these tokens, {@code null} before the first one, which a walk going round in circles is handed again.
+     */
+    private @Nullable String remembered;
+
     PageWalk(Function<Cursor, CursorResult<T>> pages, Sort sort, int pageSize) {
         super(Long.MAX_VALUE, ORDERED | NONNULL);
         this.pages = pages;
@@ -45,10 +55,32 @@ final class PageWalk<T> extends Spliterators.AbstractSpliterator<T> {
             CursorResult<T> page = pages.apply(following);
             items = page.items().iterator();
             // A page announcing a successor without its token would otherwise restart the walk from the first page
-            following = page.hasNext() && page.next() != null ? Cursor.of(page.next(), pageSize, sort) : null;
+            following = page.hasNext() && page.next() != null ? Cursor.of(requireUnseen(page.next()), pageSize, sort) : null;
         }
         action.accept(items.next());
         return true;
+    }
+
+    /**
+     * Checks that the walk does not go round in circles, as it would forever once the keys of a token read back as those
+     * of an earlier row.
+     * <p>
+     * A single token is remembered, whatever the length of the walk, and replaced each time their number doubles: it
+     * ends up being kept for longer than it takes to go round.
+     *
+     * @param token The token of the page to fetch
+     * @return The very same token
+     * @throws IllegalStateException if the page was already fetched
+     */
+    private String requireUnseen(String token) {
+        if (token.equals(remembered)) {
+            throw new IllegalStateException("The walk came back to a page it already fetched, whose ordering keys do not read back as they are stored");
+        }
+        tokens++;
+        if (Long.bitCount(tokens) == 1) {
+            remembered = token;
+        }
+        return token;
     }
 
     @Override
