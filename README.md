@@ -437,7 +437,21 @@ and a walk ordered on the date of a last modification, which its own changes upd
 
 Only the fetching is lazy, not the retention: every entity walked stays managed until the transaction ends, so
 walking a whole large table still grows the heap the way loading it at once would. When the point is to avoid
-holding the rows in memory, clear the persistence context periodically or walk the table with a stateless session.
+holding the rows in memory, walk the table with a stateless session, or flush and clear the persistence context at the
+end of each page. Cleared within a page, it would detach the entities still to come and silently lose the changes made
+to them, so let a single constant, at most `Cursor.MAX_SIZE`, give the size of the pages and the moment to clear:
+
+```java
+Iterable<CoffeeEntity> coffees = coffeeRepository.streamAll(Sort.NONE, PAGE_SIZE)::iterator;
+int walked = 0;
+for (CoffeeEntity coffee : coffees) {
+    process(coffee);
+    if (++walked % PAGE_SIZE == 0) {
+        entityManager.flush();
+        entityManager.clear();
+    }
+}
+```
 
 Each page also looks for changes in every entity held, so that small pages make a long walk slow: give a large page size
 or none, in which case the pages of 50 entities a walk starts with turn into pages of 1,000 once it holds 5,000.
