@@ -439,6 +439,9 @@ Only the fetching is lazy, not the retention: every entity walked stays managed 
 walking a whole large table still grows the heap the way loading it at once would. When the point is to avoid
 holding the rows in memory, clear the persistence context periodically or walk the table with a stateless session.
 
+Each page also looks for changes in every entity held, so that small pages make a long walk slow: give a large page size
+or none, in which case the pages of 50 entities a walk starts with turn into pages of 1,000 once it holds 5,000.
+
 Inside a repository, `stream` is the filtered counterpart, walking only the entities matching a restriction or a
 criteria, with the very same laziness and the very same constraints:
 
