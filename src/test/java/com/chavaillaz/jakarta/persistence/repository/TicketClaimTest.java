@@ -1,10 +1,12 @@
 package com.chavaillaz.jakarta.persistence.repository;
 
+import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.GEISHA;
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.SIDAMO;
 import static com.chavaillaz.jakarta.persistence.repository.example.RepairEntity.repair;
 import static com.chavaillaz.jakarta.persistence.repository.example.TakeawayTicketEntity.takeaway;
 import static jakarta.persistence.LockModeType.PESSIMISTIC_FORCE_INCREMENT;
 import static jakarta.persistence.LockModeType.PESSIMISTIC_WRITE;
+import static jakarta.persistence.criteria.JoinType.LEFT;
 import static java.util.concurrent.CompletableFuture.anyOf;
 import static java.util.concurrent.CompletableFuture.supplyAsync;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -259,6 +261,21 @@ class TicketClaimTest extends HibernateTest {
         assertThatIllegalStateException()
                 .isThrownBy(() -> runInTransaction(entityManager -> claim(snapshot, entityManager, equal(TicketEntity_.served, true), null, Sort.NONE, lockMode)))
                 .withMessageContaining("no longer matches once locked");
+    }
+
+    @Test
+    @DisplayName("accepts criteria fetching a collection, whose rows are neither claimed nor limited")
+    void acceptsAFetchedCollection() {
+        runInTransaction(Coffees::persistMenu);
+        Criteria<CoffeeEntity> fetching = (criteriaBuilder, query, root) -> {
+            root.fetch(CoffeeEntity_.notes, LEFT);
+            return criteriaBuilder.equal(root.get(CoffeeEntity_.name), GEISHA);
+        };
+
+        Optional<CoffeeEntity> coffee = inTransaction(entityManager -> claim(EntityQueries.of(CoffeeEntity.class), entityManager, null, fetching, Sort.NONE, PESSIMISTIC_WRITE));
+
+        assertThat(coffee).hasValueSatisfying(claimed ->
+                assertThat(claimed.getNotes()).extracting(TastingNoteEntity::getFlavour).containsExactlyInAnyOrder("Jasmine", "Citrus"));
     }
 
     @Test

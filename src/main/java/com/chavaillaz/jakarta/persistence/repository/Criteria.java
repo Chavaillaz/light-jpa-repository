@@ -105,9 +105,14 @@ public interface Criteria<T> {
      * The query is taken as the {@link CommonAbstractCriteria} the subqueries are created from, so that the same
      * criteria can restrict a selection, a count, an existence check and a bulk deletion alike.
      * <p>
-     * This is called more than once per query, what a criteria joins only being known once it is applied, first to
-     * a throwaway root: an implementation must be a pure function of its arguments, deriving the predicate from the
-     * root it is given and holding no state across calls.
+     * This is called more than once per query, what a criteria joins or fetches only being known once it is applied,
+     * first to a throwaway root: an implementation must be a pure function of its arguments, deriving the predicate
+     * from the root it is given and holding no state across calls.
+     * <p>
+     * What a criteria fetches from the root is loaded with the entities a query returns, unless it joins a collection
+     * as well, being applied to a subquery then. A fetched collection is loaded by a second query wherever the results
+     * are limited, such as a page or a stream, so that the limit applies to the entities and not to the rows of their
+     * collections. A bulk deletion refuses any fetch.
      * <p>
      * A criteria with nothing to filter on returns {@link CriteriaBuilder#conjunction()}, the queries refusing
      * {@code null} rather than matching every entity.

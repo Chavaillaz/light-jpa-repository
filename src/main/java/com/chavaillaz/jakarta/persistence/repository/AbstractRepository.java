@@ -624,6 +624,7 @@ public abstract class AbstractRepository<E extends Identifiable<I>, I> implement
      *                    every entity
      * @param criteria    The additional criteria to apply, or {@code null}
      * @return The number of deleted entities
+     * @throws IllegalArgumentException if the criteria fetches anything, a bulk deletion loading nothing
      */
     protected int deleteAll(@Nullable Restriction<? super E> restriction, @Nullable Criteria<E> criteria) {
         return queries().delete(context(), restriction, criteria);
@@ -634,6 +635,7 @@ public abstract class AbstractRepository<E extends Identifiable<I>, I> implement
      *
      * @param criteria The criteria to apply, or {@code null} to delete every entity
      * @return The number of deleted entities
+     * @throws IllegalArgumentException if the criteria fetches anything, a bulk deletion loading nothing
      * @see #deleteAll(Restriction, Criteria)
      */
     protected int deleteAll(@Nullable Criteria<E> criteria) {

@@ -1,6 +1,7 @@
 package com.chavaillaz.jakarta.persistence.repository;
 
 import static com.chavaillaz.jakarta.persistence.repository.example.EspressoMachineEntity.machine;
+import static jakarta.persistence.criteria.JoinType.LEFT;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.List;
@@ -63,6 +64,23 @@ class BrewerCollectionJoinTest extends HibernateTest {
                 .join(EspressoMachineEntity_.drinks)
                 .get(DrinkEntity_.name)
                 .in(drinks);
+    }
+
+    @Test
+    @DisplayName("keeps the entities of every type while fetching a collection that only one of them has")
+    void fetchesATreatedCollection() {
+        Criteria<BrewerEntity> fetching = (criteriaBuilder, query, root) -> {
+            criteriaBuilder.treat(root, EspressoMachineEntity.class).fetch(EspressoMachineEntity_.drinks, LEFT);
+            return criteriaBuilder.conjunction();
+        };
+
+        PaginationResult<BrewerEntity> page = withQueries((queries, context) -> queries.search(context, null, fetching, Pageable.of(0, 3)));
+        CursorResult<BrewerEntity> scrolled = withQueries((queries, context) -> queries.scroll(context, null, fetching, Cursor.first(4, Sort.NONE)));
+
+        assertThat(namesOf(page.items())).containsExactly("Gaggia Classic", "La Marzocco", "Moka Pot");
+        assertThat(page.totalItems()).isEqualTo(4);
+        assertThat(namesOf(scrolled.items())).containsExactly("Gaggia Classic", "La Marzocco", "Moka Pot", "Rancilio Silvia");
+        assertThat(scrolled.hasNext()).isFalse();
     }
 
     @Test

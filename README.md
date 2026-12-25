@@ -479,6 +479,10 @@ pagination cannot lose a row to a duplicated one, and the ordering stays free to
 a `select distinct` is not, PostgreSQL and Oracle rejecting an `order by` on an expression outside its select
 list, where H2 and MySQL accept it.
 
+A criteria may fetch what its caller reads next, as `root.fetch(CoffeeEntity_.notes, JoinType.LEFT)` does. A page
+then selects its entities without the fetched collection, whose rows it would otherwise limit instead of them, and
+loads the collection of the entities it returns with a second query. So do a cursor page, a stream and `first`.
+
 For dynamic filtering exposed to the API consumers as query strings, such as `origin==Ethiopia;strength=gt=5`, see
 the [rsql-jpa-repository](https://github.com/chavaillaz/rsql-jpa-repository) extension, built on the very same
 `searchableProperties()` and ordering rules.
@@ -499,7 +503,8 @@ Being a bulk deletion, it is performed by the database and therefore does **not*
 `orphanRemoval`, does not run the `@PreRemove` callbacks and leaves the already loaded entities in the persistence
 context. Use `deleteAll(entities)` or `deleteAllById(ids)` when any of that matters — both load the entities first
 and delete them one by one, exactly as `delete` does. A bulk deletion also has no `from` clause to join, so
-restrict on the attributes of the entity itself, or use a subquery.
+restrict on the attributes of the entity itself, or use a subquery. It loads nothing, so that a criteria fetching
+anything is refused.
 
 `saveAllInBatches(entities)` is for the bulk loads a plain `saveAll` cannot hold in memory: it flushes the persistence
 context and detaches the saved entities every `batchSize` entities (defaulting to 50, or pass an explicit

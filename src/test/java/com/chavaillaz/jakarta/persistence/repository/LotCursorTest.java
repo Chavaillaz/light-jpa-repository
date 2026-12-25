@@ -46,7 +46,11 @@ class LotCursorTest extends HibernateTest {
     }
 
     private static <E> CursorResult<E> page(EntityManager entityManager, Class<E> type, @Nullable String token, int size, Sort sort) {
-        return EntityQueries.of(type).scroll(new TestContext<>(entityManager, (builder, root) -> List.of(), Map.of()), null, null, Cursor.of(token, size, sort));
+        return page(entityManager, type, null, token, size, sort);
+    }
+
+    private static <E> CursorResult<E> page(EntityManager entityManager, Class<E> type, @Nullable Criteria<E> criteria, @Nullable String token, int size, Sort sort) {
+        return EntityQueries.of(type).scroll(new TestContext<>(entityManager, (builder, root) -> List.of(), Map.of()), null, criteria, Cursor.of(token, size, sort));
     }
 
     /**
@@ -54,24 +58,28 @@ class LotCursorTest extends HibernateTest {
      * returns what a query without pages does.
      */
     static <E> void assertWalked(EntityManager entityManager, Class<E> type, Sort sort) {
+        assertWalked(entityManager, type, null, sort);
+    }
+
+    static <E> void assertWalked(EntityManager entityManager, Class<E> type, @Nullable Criteria<E> criteria, Sort sort) {
         List<E> expected = EntityQueries.of(type)
-                .search(new TestContext<>(entityManager, (builder, root) -> List.of(), Map.of()), null, null, Pageable.sortedBy(sort))
+                .search(new TestContext<>(entityManager, (builder, root) -> List.of(), Map.of()), null, criteria, Pageable.sortedBy(sort))
                 .items();
 
         for (int size = 1; size <= expected.size(); size++) {
-            CursorResult<E> page = page(entityManager, type, null, size, sort);
+            CursorResult<E> page = page(entityManager, type, criteria, null, size, sort);
             List<E> forward = new ArrayList<>(page.items());
             // Either walk is bounded one item past the whole list, so that one that never ends fails the test rather
             // than hangs it
             while (page.hasNext() && forward.size() <= expected.size()) {
-                page = page(entityManager, type, page.next(), size, sort);
+                page = page(entityManager, type, criteria, page.next(), size, sort);
                 forward.addAll(page.items());
             }
             assertThat(forward).as("walking %s forward by pages of %d", sort, size).containsExactlyElementsOf(expected);
 
             List<E> backward = new ArrayList<>(page.items());
             while (page.hasPrevious() && backward.size() <= expected.size()) {
-                page = page(entityManager, type, page.previous(), size, sort);
+                page = page(entityManager, type, criteria, page.previous(), size, sort);
                 backward.addAll(0, page.items());
             }
             assertThat(backward).as("walking %s backward by pages of %d", sort, size).containsExactlyElementsOf(expected);
