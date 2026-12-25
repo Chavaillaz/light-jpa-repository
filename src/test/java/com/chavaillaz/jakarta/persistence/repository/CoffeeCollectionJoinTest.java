@@ -1,6 +1,7 @@
 package com.chavaillaz.jakarta.persistence.repository;
 
 import static com.chavaillaz.jakarta.persistence.repository.example.CoffeeRepositoryJpa.joiningNotes;
+import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.BLUE_MOUNTAIN;
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.BOURBON_POINTU;
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.ETHIOPIA;
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.GEISHA;
@@ -10,6 +11,7 @@ import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.YIRG
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.roaster;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import jakarta.persistence.criteria.From;
 import jakarta.persistence.criteria.Join;
 import java.util.List;
 import java.util.Map;
@@ -145,6 +147,22 @@ class CoffeeCollectionJoinTest extends HibernateTest {
                 .as("Kaldi Roasting first, then Moka Brothers, each by name")
                 .containsExactly(SIDAMO, YIRGACHEFFE, BOURBON_POINTU, GEISHA);
         assertThat(result.totalItems()).isEqualTo(4);
+    }
+
+    @Test
+    @DisplayName("returns, counts and scrolls each entity once through a collection joined behind a fetched association")
+    @SuppressWarnings("unchecked")
+    void semiJoinsBehindAFetch() {
+        // Every coffee of the menu is joined to the three or four coffees of its roaster
+        Criteria<CoffeeEntity> roastedTogether = (criteriaBuilder, query, root) -> criteriaBuilder.isNotNull(
+                ((From<CoffeeEntity, RoasterEntity>) root.fetch(CoffeeEntity_.roaster)).join(RoasterEntity_.coffees).get(CoffeeEntity_.name));
+
+        PaginationResult<CoffeeEntity> page = withQueries((queries, context) -> queries.search(context, null, roastedTogether, Pageable.of(0, 2)));
+        CursorResult<CoffeeEntity> scrolled = withQueries((queries, context) -> queries.scroll(context, null, roastedTogether, Cursor.first(2, Sort.NONE)));
+
+        assertThat(namesOf(page.items())).containsExactly(BLUE_MOUNTAIN, BOURBON_POINTU);
+        assertThat(page.totalItems()).isEqualTo(7);
+        assertThat(namesOf(scrolled.items())).containsExactly(BLUE_MOUNTAIN, BOURBON_POINTU);
     }
 
     @Test

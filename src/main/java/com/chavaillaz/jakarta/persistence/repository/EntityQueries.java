@@ -4,8 +4,10 @@ import static com.chavaillaz.jakarta.persistence.repository.Pageables.toPage;
 import static jakarta.persistence.LockModeType.PESSIMISTIC_FORCE_INCREMENT;
 import static jakarta.persistence.LockModeType.PESSIMISTIC_READ;
 import static jakarta.persistence.LockModeType.PESSIMISTIC_WRITE;
+import static java.lang.Math.min;
 import static java.util.Objects.requireNonNull;
 import static org.hibernate.query.restriction.Restriction.unrestricted;
+import static org.hibernate.query.sqm.tree.SqmJoinType.LEFT;
 
 import jakarta.persistence.LockModeType;
 import jakarta.persistence.OptimisticLockException;
@@ -22,6 +24,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 import org.hibernate.Hibernate;
 import org.hibernate.LockMode;
@@ -32,9 +35,12 @@ import org.hibernate.engine.spi.SharedSessionContractImplementor;
 import org.hibernate.query.SelectionQuery;
 import org.hibernate.query.restriction.Restriction;
 import org.hibernate.query.specification.SelectionSpecification;
+import org.hibernate.query.sqm.tree.SqmCopyContext;
 import org.hibernate.query.sqm.tree.from.SqmAttributeJoin;
 import org.hibernate.query.sqm.tree.from.SqmFrom;
 import org.hibernate.query.sqm.tree.from.SqmJoin;
+import org.hibernate.query.sqm.tree.from.SqmRoot;
+import org.hibernate.query.sqm.tree.select.SqmSelectStatement;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -62,6 +68,12 @@ public class EntityQueries<E> {
         }
 
     };
+
+    /**
+     * The number of entities whose fetched associations are loaded by a single query, few enough for an identifier of
+     * ten columns to stay below the 2100 parameters SQL Server binds.
+     */
+    private static final int FETCH_BATCH_SIZE = 200;
 
     /**
      * The type of the managed entity.
@@ -155,19 +167,35 @@ public class EntityQueries<E> {
      * @return {@code true} if the joins may produce duplicated rows, {@code false} otherwise
      */
     protected static boolean hasCollectionJoin(From<?, ?> from) {
-        // Read from the Hibernate query tree, since From#getJoins leaves out every join but the attribute ones, and
-        // a join made through a treat belongs to that treat rather than to the from it downcasts
-        SqmFrom<?, ?> sqmFrom = (SqmFrom<?, ?>) from;
-        return sqmFrom.getSqmJoins().stream().anyMatch(EntityQueries::multipliesRows)
-                || sqmFrom.getSqmTreats().stream().anyMatch(EntityQueries::hasCollectionJoin);
+        // A fetched collection is left out, Hibernate listing each entity once whatever the size of it
+        return joinsOf(from).anyMatch(join -> !(join instanceof SqmAttributeJoin<?, ?>) || isCollection(join) && !isFetched(join));
     }
 
-    private static boolean multipliesRows(SqmJoin<?, ?> join) {
-        if (join instanceof SqmAttributeJoin<?, ?> attributeJoin) {
-            // A fetch filters nothing, and From#getJoins leaves it out as well
-            return !attributeJoin.isFetched() && (attributeJoin.getAttribute().isCollection() || hasCollectionJoin(attributeJoin));
-        }
-        return true;
+    /**
+     * Gets the joins of the given root at any depth, the fetched ones included. They are read from the Hibernate query
+     * tree, since {@link From#getJoins()} leaves out every join but the attribute ones, and a join made through a
+     * treat belongs to that treat rather than to the from it downcasts.
+     *
+     * @param from The root or join to inspect
+     * @return The corresponding joins
+     */
+    private static Stream<SqmJoin<?, ?>> joinsOf(From<?, ?> from) {
+        SqmFrom<?, ?> sqmFrom = (SqmFrom<?, ?>) from;
+        return Stream.concat(
+                sqmFrom.getSqmJoins().stream().flatMap(EntityQueries::withJoins),
+                sqmFrom.getSqmTreats().stream().flatMap(EntityQueries::joinsOf));
+    }
+
+    private static Stream<SqmJoin<?, ?>> withJoins(SqmJoin<?, ?> join) {
+        return Stream.concat(Stream.of(join), joinsOf(join));
+    }
+
+    private static boolean isFetched(SqmJoin<?, ?> join) {
+        return join instanceof SqmAttributeJoin<?, ?> attributeJoin && attributeJoin.isFetched();
+    }
+
+    private static boolean isCollection(SqmJoin<?, ?> join) {
+        return join instanceof SqmAttributeJoin<?, ?> attributeJoin && attributeJoin.getAttribute().isCollection();
     }
 
     /**
@@ -224,21 +252,129 @@ public class EntityQueries<E> {
      * @return {@code true} if applying them to a root would duplicate it, {@code false} otherwise
      */
     protected boolean joinsCollection(RepositoryContext<E> context, @Nullable Restriction<? super E> restriction, @Nullable Criteria<E> criteria) {
-        if (restriction == null && criteria == null) {
-            return false;
+        return (restriction != null || criteria != null) && hasCollectionJoin(rootOf(applied(context, restriction, criteria)));
+    }
+
+    /**
+     * Gets the criteria a query to limit or to count is written with: the given one, unless it fetches a to-many
+     * association. Hibernate lists each entity once then, but the rows a database limits and counts are the ones of
+     * the association, so that the entities are selected without it, and completed by
+     * {@link #loadFetched(RepositoryContext, Criteria, Criteria, List)}.
+     *
+     * @param context  The repository the query is written for
+     * @param criteria The criteria of the query, or {@code null}
+     * @return The very same criteria when it fetches no to-many association, or when it joins one as well, being moved
+     * into a semi join anyway
+     */
+    private @Nullable Criteria<E> limitable(RepositoryContext<E> context, @Nullable Criteria<E> criteria) {
+        if (criteria == null) {
+            return null;
         }
 
+        CriteriaQuery<E> applied = applied(context, null, criteria);
+        SqmRoot<?> root = rootOf(applied);
+        if (hasCollectionJoin(root) || joinsOf(root).noneMatch(EntityQueries::isCollection)) {
+            return criteria;
+        }
+
+        // An outer fetch nothing refers to selects nothing, which a database is not able to tell. A root treated as a
+        // subtype has to be semi joined all the same, Hibernate counting it as if it held nothing else
+        List<SqmJoin<?, ?>> leftOut = leaveOutCollections(root);
+        if (root.getSqmTreats().isEmpty()
+                && joinsOf(root).noneMatch(EntityQueries::isCollection)
+                && leftOut.stream().allMatch(join -> join.getSqmJoinType() == LEFT)
+                && !refersTo(applied, leftOut)) {
+            return (criteriaBuilder, query, limited) -> {
+                Predicate predicate = criteria.toPredicate(criteriaBuilder, query, limited);
+                leaveOutCollections((SqmRoot<E>) limited);
+                return predicate;
+            };
+        }
+        return (criteriaBuilder, query, limited) -> semiJoin(criteriaBuilder, query, limited, null, criteria);
+    }
+
+    /**
+     * Leaves out of a root the collections it fetches with an outer join, and whatever is joined behind them. The
+     * associations to a single entity it fetches stay, as plain joins, since they multiply no row.
+     *
+     * @param root The root to select without its collections
+     * @return The joins left out
+     */
+    private static List<SqmJoin<?, ?>> leaveOutCollections(SqmRoot<?> root) {
+        joinsOf(root)
+                .filter(join -> isFetched(join) && withJoins(join).noneMatch(EntityQueries::isCollection))
+                .forEach(join -> ((SqmAttributeJoin<?, ?>) join).clearFetched());
+
+        List<SqmJoin<?, ?>> leftOut = root.getSqmJoins().stream()
+                .filter(join -> isFetched(join) && join.getSqmJoinType() == LEFT)
+                .flatMap(EntityQueries::withJoins)
+                .toList();
+        root.removeLeftFetchJoins();
+        return leftOut;
+    }
+
+    /**
+     * Checks whether a query refers to any of the given joins, which its root does not hold any more.
+     *
+     * @param query The query to inspect
+     * @param joins The joins to look for
+     * @return {@code true} if the query refers to at least one of them, {@code false} otherwise
+     */
+    private static boolean refersTo(CriteriaQuery<?> query, List<SqmJoin<?, ?>> joins) {
+        SqmCopyContext copies = SqmCopyContext.simpleContext();
+        // Copying a query copies every join it refers to
+        ((SqmSelectStatement<?>) query).copy(new SqmCopyContext() {
+
+            @Override
+            public <T> @Nullable T getCopy(T original) {
+                return copies.getCopy(original);
+            }
+
+            @Override
+            public <T> T registerCopy(T original, T copy) {
+                // A join behind another one is copied along with it and then for itself, which a simple context refuses
+                return copies.getCopy(original) == null ? copies.registerCopy(original, copy) : copy;
+            }
+
+        });
+        return joins.stream().anyMatch(join -> copies.getCopy(join) != null);
+    }
+
+    /**
+     * Loads what the given criteria fetches for the entities a limited query selected without it.
+     *
+     * @param context   The repository the query is written for
+     * @param criteria  The criteria of the query, or {@code null}
+     * @param limitable The criteria the entities were selected with, see {@link #limitable(RepositoryContext, Criteria)}
+     * @param entities  The selected entities
+     */
+    private void loadFetched(RepositoryContext<E> context, @Nullable Criteria<E> criteria, @Nullable Criteria<E> limitable, List<E> entities) {
+        if (criteria == limitable) {
+            return;
+        }
+
+        for (int start = 0; start < entities.size(); start += FETCH_BATCH_SIZE) {
+            List<E> batch = entities.subList(start, min(start + FETCH_BATCH_SIZE, entities.size()));
+            createQuery(context, null, Criteria.allOf(criteria, (criteriaBuilder, query, root) -> root.in(batch)), Sort.NONE).getResultList();
+        }
+    }
+
+    /**
+     * Applies the given restriction and criteria to a throwaway query, to know what they join and fetch.
+     *
+     * @param context     The repository the query is written for
+     * @param restriction The restriction to apply, or {@code null}
+     * @param criteria    The criteria to apply, or {@code null}
+     * @return The query they were applied to, which is never sent
+     */
+    private CriteriaQuery<E> applied(RepositoryContext<E> context, @Nullable Restriction<? super E> restriction, @Nullable Criteria<E> criteria) {
         CriteriaBuilder criteriaBuilder = context.entityManager().getCriteriaBuilder();
-        CriteriaQuery<E> probe = criteriaBuilder.createQuery(entityType);
-        Root<E> root = probe.from(entityType);
+        CriteriaQuery<E> query = criteriaBuilder.createQuery(entityType);
+        return query.where(toPredicate(criteriaBuilder, query, query.from(entityType), restriction, criteria));
+    }
 
-        if (restriction != null) {
-            restriction.toPredicate(root, criteriaBuilder);
-        }
-        if (criteria != null) {
-            required(criteria.toPredicate(criteriaBuilder, probe, root));
-        }
-        return hasCollectionJoin(root);
+    private static SqmRoot<?> rootOf(CriteriaQuery<?> query) {
+        return (SqmRoot<?>) query.getRoots().iterator().next();
     }
 
     /**
@@ -256,7 +392,7 @@ public class EntityQueries<E> {
      * @return The corresponding predicate
      */
     protected Predicate semiJoin(CriteriaBuilder criteriaBuilder, CommonAbstractCriteria query, Root<E> root, @Nullable Restriction<? super E> restriction, @Nullable Criteria<E> criteria) {
-        Subquery<Integer> matching = query.subquery(Integer.class);
+        Subquery<E> matching = query.subquery(entityType);
         Root<E> matched = matching.from(entityType);
 
         // Comparing the two roots as entities correlates them on the identifier, whatever it is made of
@@ -268,7 +404,8 @@ public class EntityQueries<E> {
             predicate = criteriaBuilder.and(predicate, required(criteria.toPredicate(criteriaBuilder, matching, matched)));
         }
 
-        return criteriaBuilder.exists(matching.select(criteriaBuilder.literal(1)).where(predicate));
+        // Selected as itself, a root treated as a subtype being otherwise read as if it held nothing else
+        return criteriaBuilder.exists(matching.select(matched).where(predicate));
     }
 
     /**
@@ -307,7 +444,8 @@ public class EntityQueries<E> {
      * @see #createQuery(RepositoryContext, Restriction, Criteria, Sort)
      */
     public PaginationResult<E> search(RepositoryContext<E> context, @Nullable Restriction<? super E> restriction, @Nullable Criteria<E> criteria, Pageable pageable) {
-        SelectionQuery<E> query = createQuery(context, restriction, criteria, pageable.sort());
+        Criteria<E> limitable = pageable.isPaginated() ? limitable(context, criteria) : criteria;
+        SelectionQuery<E> query = createQuery(context, restriction, limitable, pageable.sort());
 
         if (pageable.isPaginated()) {
             // Counted from the same query, before the pagination is applied
@@ -318,7 +456,9 @@ public class EntityQueries<E> {
                 return PaginationResult.of(List.of(), pageable.page(), pageable.size(), totalItems);
             }
 
-            return PaginationResult.of(query.setPage(toPage(pageable)).getResultList(), pageable.page(), pageable.size(), totalItems);
+            List<E> items = query.setPage(toPage(pageable)).getResultList();
+            loadFetched(context, criteria, limitable, items);
+            return PaginationResult.of(items, pageable.page(), pageable.size(), totalItems);
         }
 
         return PaginationResult.single(query.getResultList());
@@ -363,7 +503,7 @@ public class EntityQueries<E> {
      * @return The total number of matching entities
      */
     public long count(RepositoryContext<E> context, @Nullable Restriction<? super E> restriction, @Nullable Criteria<E> criteria) {
-        return createQuery(context, restriction, criteria, Sort.NONE).getResultCount();
+        return createQuery(context, restriction, limitable(context, criteria), Sort.NONE).getResultCount();
     }
 
     /**
@@ -384,7 +524,10 @@ public class EntityQueries<E> {
         Root<E> root = query.from(entityType);
         query.select(criteriaBuilder.literal(1));
 
-        Predicate predicate = toPredicate(criteriaBuilder, query, root, restriction, criteria);
+        // Semi joined when it fetches anything, which only a query selecting the entity can do
+        Predicate predicate = criteria != null && joinsOf(rootOf(applied(context, null, criteria))).anyMatch(EntityQueries::isFetched)
+                ? semiJoin(criteriaBuilder, query, root, restriction, criteria)
+                : toPredicate(criteriaBuilder, query, root, restriction, criteria);
         if (predicate != null) {
             query.where(predicate);
         }
@@ -410,6 +553,7 @@ public class EntityQueries<E> {
      *                    every entity
      * @param criteria    The additional criteria to apply, or {@code null}
      * @return The number of deleted entities
+     * @throws IllegalArgumentException if the criteria fetches anything, a bulk deletion loading nothing
      */
     public int delete(RepositoryContext<E> context, @Nullable Restriction<? super E> restriction, @Nullable Criteria<E> criteria) {
         CriteriaBuilder criteriaBuilder = context.entityManager().getCriteriaBuilder();
@@ -417,6 +561,9 @@ public class EntityQueries<E> {
         Root<E> root = delete.from(entityType);
 
         Predicate predicate = toPredicate(criteriaBuilder, delete, root, restriction, criteria);
+        joinsOf(root).filter(EntityQueries::isFetched).findFirst().ifPresent(fetch -> {
+            throw new IllegalArgumentException("Cannot delete with a criteria fetching property %s: a bulk deletion loads nothing".formatted(fetch.getAttribute().getName()));
+        });
         if (predicate != null) {
             delete.where(predicate);
         }
@@ -477,17 +624,19 @@ public class EntityQueries<E> {
         LockModeType rowLock = lockMode == PESSIMISTIC_FORCE_INCREMENT ? PESSIMISTIC_WRITE : lockMode;
         boolean pessimistic = rowLock == PESSIMISTIC_WRITE || rowLock == PESSIMISTIC_READ;
 
+        Criteria<E> limitable = limitable(context, criteria);
         E passedOver = null;
         while (true) {
             Set<?> held = pessimistic ? sessionOf(context).getStatistics().getEntityKeys() : Set.of();
             // Listed rather than streamed, a result stream having to be closed by the caller
-            Optional<E> first = createQuery(context, restriction, criteria, sort)
+            Optional<E> first = createQuery(context, restriction, limitable, sort)
                     .setLockMode(rowLock)
                     .setMaxResults(1)
                     .getResultList()
                     .stream()
                     .findFirst();
             if (first.isEmpty() || !pessimistic) {
+                loadFetched(context, criteria, limitable, first.stream().toList());
                 return first;
             }
 
@@ -495,11 +644,12 @@ public class EntityQueries<E> {
             if (entity != passedOver) {
                 lockHeld(context, held, entity, rowLock);
             }
-            if (stillMatches(context, restriction, criteria, sort, rowLock, entity)) {
+            if (stillMatches(context, restriction, limitable, sort, rowLock, entity)) {
                 if (lockMode != rowLock) {
                     // Given a timeout, the one of a session skipping the locked rows being refused here
                     context.entityManager().lock(entity, lockMode, Timeouts.WAIT_FOREVER);
                 }
+                loadFetched(context, criteria, limitable, List.of(entity));
                 return first;
             }
             if (entity == passedOver) {
@@ -585,25 +735,28 @@ public class EntityQueries<E> {
         CursorPosition position = Cursors.position(context.cursorCodec(), cursor, resolvedSort);
         Sort direction = Cursors.direction(resolvedSort, position);
 
+        Criteria<E> limitable = limitable(context, criteria);
         List<Tuple> rows;
         if (position == null) {
-            rows = fetch(context, restriction, criteria, null, direction, cursor.limit());
+            rows = fetch(context, restriction, limitable, null, direction, cursor.limit());
         } else {
             BoundaryRow<E> boundary = new BoundaryRow<>(context, ordering, resolvedSort, position);
-            rows = fetch(context, restriction, criteria, boundary::seek, direction, cursor.limit());
+            rows = fetch(context, restriction, limitable, boundary::seek, direction, cursor.limit());
             // Checked once the page is read, so that a change made in between is noticed as well
             if (!boundary.isUnchanged()) {
-                rows = fetch(context, restriction, criteria, boundary::seekCopy, direction, cursor.limit());
+                rows = fetch(context, restriction, limitable, boundary::seekCopy, direction, cursor.limit());
             }
         }
 
-        return Cursors.toResult(
+        CursorResult<E> result = Cursors.toResult(
                 context.cursorCodec(),
                 rows.stream().map(row -> row.get(0, entityType)).toList(),
                 rows.stream().<Supplier<List<String>>>map(row -> () -> Keysets.selectedValuesOf(row, resolvedSort, context.cursorKeyCodec())).toList(),
                 cursor,
                 resolvedSort,
                 position);
+        loadFetched(context, criteria, limitable, result.items());
+        return result;
     }
 
     /**
