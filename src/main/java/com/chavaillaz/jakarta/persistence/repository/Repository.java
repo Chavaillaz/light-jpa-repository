@@ -200,9 +200,10 @@ public interface Repository<E extends Identifiable<I>, I> {
      * transactional method.
      * <p>
      * Only the fetching is lazy, not the retention: every entity walked stays managed until the transaction ends, and
-     * each page first looks for changes in all of them, which makes a long walk by small pages slow. Clear the
-     * persistence context periodically, or walk the table with a stateless session, when the rows must not be held in
-     * memory.
+     * each page first looks for changes in all of them, which makes a long walk by small pages slow. When the rows must
+     * not be held in memory, walk the table with a stateless session, or flush and clear the persistence context at the
+     * end of each page. Cleared within a page, it would detach the entities still to come and lose the changes made to
+     * them.
      * <p>
      * An entity whose ordering keys are changed is walked again once it moved ahead of the walk, which may then never
      * end: order on keys the changes made along the way leave alone.
