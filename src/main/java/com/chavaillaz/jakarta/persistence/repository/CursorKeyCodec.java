@@ -11,8 +11,9 @@ import org.jspecify.annotations.Nullable;
  * type or one behind an attribute converter, or to carry a precision the default representation drops, typically
  * delegating to {@link #DEFAULT} for every other type.
  * <p>
- * A key must read back as the very value it was written from: the seek predicate would otherwise start from another
- * position than the boundary row, and a page bringing that row back is refused rather than walked forever.
+ * A key must read back as the very value it was written from. A page is sought from the stored boundary row, found by
+ * its identifier, but from the keys themselves once that row is deleted or changed: another value would then start it
+ * from another position, and a page bringing the boundary row back is refused rather than walked forever.
  */
 public interface CursorKeyCodec {
 

@@ -353,6 +353,25 @@ another one. Every ordering key must be a non-nullable, non-collection attribute
 wrapper types, `String`, `UUID`, the `java.time` types, `Date`, `BigDecimal` and `BigInteger`, and enums), which is
 checked against the mapping on the first page rather than discovered halfway through a walk.
 
+#### What it asks of the database
+
+A page is sought from the row its token was issued for, as the database stores it. The keys the token carries are a
+copy, which does not always compare the way its column is ordered: a `Float` holds fewer digits than a decimal column,
+and SQL Server compares a `datetime` with more digits than it returns, and a `varchar` by the rules of the Unicode
+parameter it is sent. Reading that row takes one more query per page, which an ordering made of integers, booleans and
+UUIDs only does without. Three things are worth knowing:
+
+- An index on the ordering keys followed by the identifier, each in the direction of the ordering, spares each page from
+  reading the whole table. On SQL Server, a `String` identifier in a `varchar` column is itself only found through its
+  index, as by `findById`, with `sendStringParametersAsUnicode=false` in the JDBC URL.
+- Once that row is deleted, or one of its keys changed, the walk goes on from the copy. A key spread over several
+  columns, such as a time stored along with its offset, is always compared with it. Over a column whose values do not
+  compare like their copy, such as those above, the walk may then miss rows, return some of them again, or fail.
+- Oracle orders a text by the rules of a language, the one of the locale of the JVM unless a connection sets another
+  `NLS_SORT`, which a walk reads before each page and follows. It has to be the same on every connection, and to tell
+  the text identifiers apart, which a sort ignoring case or accents may not. No ordinary index serves it either:
+  `alter session set nls_sort = binary` on each connection settles it all.
+
 #### Carrying an unsupported key type
 
 Override `cursorKeyCodec()` to teach a repository a key type that list does not cover — a custom identifier, a
@@ -383,8 +402,8 @@ protected CursorKeyCodec cursorKeyCodec() {
 ```
 
 What `format` writes, `parse` must read back as the very same value: a key that does not round-trip would make the
-seek start from somewhere other than the boundary row, which the repository refuses rather than walking the same
-page forever.
+seek start from somewhere other than the boundary row once that row is deleted or changed, or at once when the key is
+part of the identifier. A page bringing the boundary row back is refused rather than walked forever.
 
 #### Signing or encrypting the tokens
 
@@ -515,6 +534,17 @@ protected Optional<CoffeeEntity> claimStrongest(int strength) {
             Sort.of(SortCriterion.desc(CoffeeEntity_.strength)), LockModeType.PESSIMISTIC_WRITE);
 }
 ```
+
+Under `READ COMMITTED`, what it returns still matches once locked: an entity that no longer does, another transaction
+having changed it while this one was waiting for its lock, is passed over for the next one, its row staying locked until
+the transaction ends. A stricter isolation level may hide what changed in the other rows the criteria read.
+
+Claim before reading the entities in the same transaction: one it already holds is returned in the state it was read
+with, an `OptimisticLockException` being thrown if it is versioned and was changed since. A claim that fails is to be
+made again in another transaction: under a stricter isolation level, most databases refuse to lock a row changed since
+the transaction started, and an entity spread over several tables, or ordered through an association, is locked by a
+statement of its own on most of them, which fails once its row was deleted. A versioned one that another transaction
+changed just before that statement is returned if it still matches, but writing it throws an `OptimisticLockException`.
 
 ## Contributing
 
