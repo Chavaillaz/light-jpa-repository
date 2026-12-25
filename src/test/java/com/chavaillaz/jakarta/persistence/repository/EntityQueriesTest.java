@@ -15,14 +15,17 @@ import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.name
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.roaster;
 import static com.chavaillaz.jakarta.persistence.repository.example.EspressoMachineEntity.machine;
 import static com.chavaillaz.jakarta.persistence.repository.example.LoanEntity.loan;
+import static jakarta.persistence.LockModeType.PESSIMISTIC_WRITE;
 import static jakarta.persistence.criteria.JoinType.LEFT;
 import static org.assertj.core.api.Assertions.as;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.assertj.core.api.Assertions.assertThatIllegalStateException;
+import static org.assertj.core.api.Assertions.assertThatNullPointerException;
 import static org.assertj.core.api.InstanceOfAssertFactories.STRING;
 import static org.hibernate.query.restriction.Restriction.equal;
 import static org.hibernate.query.restriction.Restriction.unrestricted;
+import static org.junit.jupiter.api.Named.named;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.criteria.CriteriaBuilder;
@@ -35,13 +38,17 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.BiFunction;
+import java.util.stream.Stream;
 
 import org.hibernate.query.restriction.Restriction;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import com.chavaillaz.jakarta.persistence.repository.example.BrewerEntity;
 import com.chavaillaz.jakarta.persistence.repository.example.CoffeeEntity;
@@ -316,6 +323,29 @@ class EntityQueriesTest extends HibernateTest {
                 Pageable.sortedBy(Sort.parse("brewer.name")))).items();
 
         assertThat(loans).extracting(LoanEntity::getBorrower).containsExactly("Edsger", "Grace");
+    }
+
+    private static Stream<Named<BiFunction<EntityQueries<CoffeeEntity>, RepositoryContext<CoffeeEntity>, Object>>> queriesWithoutPredicate() {
+        Criteria<CoffeeEntity> forgetful = (criteriaBuilder, query, root) -> null;
+        return Stream.of(
+                named("a search", (queries, context) -> queries.search(context, null, forgetful, Pageable.UNPAGED)),
+                named("a count", (queries, context) -> queries.count(context, null, forgetful)),
+                named("an existence check", (queries, context) -> queries.exists(context, null, forgetful)),
+                named("a claim", (queries, context) -> queries.first(context, null, forgetful, Sort.NONE, PESSIMISTIC_WRITE)),
+                named("a cursor page", (queries, context) -> queries.scroll(context, null, forgetful, Cursor.first(3, Sort.NONE))),
+                named("a bulk deletion", (queries, context) -> queries.delete(context, null, forgetful)));
+    }
+
+    @ParameterizedTest(name = "in {0}")
+    @MethodSource("queriesWithoutPredicate")
+    @DisplayName("refuses a criteria returning no predicate before sending anything, rather than matching every entity")
+    void refusesACriteriaWithoutPredicate(BiFunction<EntityQueries<CoffeeEntity>, RepositoryContext<CoffeeEntity>, Object> query) {
+        recordStatements();
+
+        assertThatNullPointerException()
+                .isThrownBy(() -> withQueries(query))
+                .withMessageContaining("returned no predicate");
+        assertThat(statements()).isEmpty();
     }
 
     @Test

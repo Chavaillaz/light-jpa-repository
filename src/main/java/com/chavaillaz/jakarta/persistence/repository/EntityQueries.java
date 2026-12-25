@@ -4,6 +4,7 @@ import static com.chavaillaz.jakarta.persistence.repository.Pageables.toPage;
 import static jakarta.persistence.LockModeType.PESSIMISTIC_FORCE_INCREMENT;
 import static jakarta.persistence.LockModeType.PESSIMISTIC_READ;
 import static jakarta.persistence.LockModeType.PESSIMISTIC_WRITE;
+import static java.util.Objects.requireNonNull;
 import static org.hibernate.query.restriction.Restriction.unrestricted;
 
 import jakarta.persistence.LockModeType;
@@ -134,6 +135,18 @@ public class EntityQueries<E> {
     }
 
     /**
+     * Checks that a criteria returned a predicate: without one a query would match every entity, all of which a bulk
+     * deletion would delete.
+     *
+     * @param predicate The predicate the criteria returned
+     * @return The very same predicate
+     * @throws NullPointerException if the criteria returned none
+     */
+    static Predicate required(@Nullable Predicate predicate) {
+        return requireNonNull(predicate, "The criteria returned no predicate: return criteriaBuilder.conjunction() to match every entity");
+    }
+
+    /**
      * Checks if the given root joins what may match several rows per entity, directly or through another join or a
      * treat: a to-many association, or a join following no association at all, such as an entity join. The entity
      * is otherwise duplicated in the results once per matching row, which also breaks the pagination and the count.
@@ -191,7 +204,7 @@ public class EntityQueries<E> {
                     if (semiJoined) {
                         restrict(criteriaBuilder, query, semiJoin(criteriaBuilder, query, root, restriction, criteria));
                     } else if (criteria != null) {
-                        restrict(criteriaBuilder, query, criteria.toPredicate(criteriaBuilder, query, root));
+                        restrict(criteriaBuilder, query, required(criteria.toPredicate(criteriaBuilder, query, root)));
                     }
                     query.orderBy(ordering.buildOrders(context, root, sort));
                 })
@@ -223,7 +236,7 @@ public class EntityQueries<E> {
             restriction.toPredicate(root, criteriaBuilder);
         }
         if (criteria != null) {
-            criteria.toPredicate(criteriaBuilder, probe, root);
+            required(criteria.toPredicate(criteriaBuilder, probe, root));
         }
         return hasCollectionJoin(root);
     }
@@ -252,7 +265,7 @@ public class EntityQueries<E> {
             predicate = criteriaBuilder.and(predicate, restriction.toPredicate(matched, criteriaBuilder));
         }
         if (criteria != null) {
-            predicate = criteriaBuilder.and(predicate, criteria.toPredicate(criteriaBuilder, matching, matched));
+            predicate = criteriaBuilder.and(predicate, required(criteria.toPredicate(criteriaBuilder, matching, matched)));
         }
 
         return criteriaBuilder.exists(matching.select(criteriaBuilder.literal(1)).where(predicate));
@@ -275,7 +288,7 @@ public class EntityQueries<E> {
             predicate = restriction.toPredicate(root, criteriaBuilder);
         }
         if (criteria != null) {
-            predicate = and(criteriaBuilder, predicate, criteria.toPredicate(criteriaBuilder, query, root));
+            predicate = and(criteriaBuilder, predicate, required(criteria.toPredicate(criteriaBuilder, query, root)));
         }
         return predicate;
     }

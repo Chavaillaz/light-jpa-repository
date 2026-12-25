@@ -469,6 +469,9 @@ public static Criteria<CoffeeEntity> tasting(String flavour) {
 }
 ```
 
+One with nothing to filter on returns `builder.conjunction()`: `null` is refused, since a `deleteAll` ignoring it
+would delete every entity.
+
 A restriction or a criteria joining a to-many association would return an entity as many times as it has matching
 children. The repository moves such predicates into a correlated `exists` subquery rather than deduplicating the
 rows with a `distinct`: the row is never duplicated in the first place, so the count matches the results, the
