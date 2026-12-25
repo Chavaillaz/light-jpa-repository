@@ -202,12 +202,18 @@ public interface Repository<E extends Identifiable<I>, I> {
      * Only the fetching is lazy, not the retention: every entity walked stays managed until the transaction ends.
      * Clear the persistence context periodically, or walk the table with a stateless session, when the rows must
      * not be held in memory.
+     * <p>
+     * An entity whose ordering keys are changed is walked again once it moved ahead of the walk, which may then never
+     * end: order on keys the changes made along the way leave alone.
      *
      * @param sort     The requested ordering, {@link Sort#NONE} to apply the default ordering of the repository
      * @param pageSize The number of items fetched per underlying page, capped to {@link Cursor#MAX_SIZE}
      * @return The lazy stream of every matching entity, in the requested ordering
      * @throws IllegalArgumentException if the ordering is not usable as a cursor key, raised when the stream is
      *                                  first consumed, nothing being queried until then
+     * @throws IllegalStateException    if the walk comes back to an entity it already went past, which only a key
+     *                                  reading back as another value than the one stored brings about, raised when it
+     *                                  does
      * @see #findAll(Cursor)
      */
     default Stream<E> streamAll(Sort sort, int pageSize) {
