@@ -529,6 +529,10 @@ and delete them one by one, exactly as `delete` does. A bulk deletion also has n
 restrict on the attributes of the entity itself, or use a subquery. It loads nothing, so that a criteria fetching
 anything is refused.
 
+**Never restrict a bulk deletion by a collection held in a table of its own**, be it an element collection or an
+association with a join table. Hibernate ORM empties these tables for the matching entities first, and then finds none
+of them to delete: they stay, but what their collections held is lost. Load them for `deleteAll(entities)` instead.
+
 `saveAllInBatches(entities)` is for the bulk loads a plain `saveAll` cannot hold in memory: it flushes the persistence
 context and detaches the saved entities every `batchSize` entities (defaulting to 50, or pass an explicit
 `saveAllInBatches(entities, batchSize)`), which keeps both the memory and the dirty checking bounded, and lets

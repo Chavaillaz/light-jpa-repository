@@ -547,6 +547,10 @@ public class EntityQueries<E> {
      * {@code @PreRemove} callbacks and leaves the already loaded entities in the persistence context. It cannot
      * join an association either, so restrict on the attributes of the entity itself, or use a subquery such as
      * {@link Criteria#exists(Class, String, java.util.function.BiFunction)}.
+     * <p>
+     * It must not be restricted by a collection the entity holds in a table of its own, be it an element collection or
+     * an association with a join table: Hibernate empties that table for the matching entities first, and then finds
+     * none of them to delete.
      *
      * @param context     The repository the query is written for
      * @param restriction The restriction to apply, {@code null} or {@link Restriction#unrestricted()} to delete
