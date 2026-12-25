@@ -2,13 +2,20 @@ package com.chavaillaz.jakarta.persistence.repository;
 
 import static com.chavaillaz.jakarta.persistence.repository.example.CoffeeRepositoryJpa.tasting;
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.BLUE_MOUNTAIN;
+import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.BOURBON_POINTU;
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.ETHIOPIA;
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.GEISHA;
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.HARRAR;
+import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.KONA;
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.PANAMA;
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.SIDAMO;
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.YIRGACHEFFE;
+import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.coffee;
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.namesOf;
+import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.roaster;
+import static com.chavaillaz.jakarta.persistence.repository.example.EspressoMachineEntity.machine;
+import static com.chavaillaz.jakarta.persistence.repository.example.LoanEntity.loan;
+import static jakarta.persistence.criteria.JoinType.LEFT;
 import static org.assertj.core.api.Assertions.as;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
@@ -19,6 +26,7 @@ import static org.hibernate.query.restriction.Restriction.unrestricted;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.criteria.CriteriaBuilder;
+import jakarta.persistence.criteria.Join;
 import jakarta.persistence.criteria.Order;
 import jakarta.persistence.criteria.Root;
 import java.lang.reflect.InvocationTargetException;
@@ -35,9 +43,14 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import com.chavaillaz.jakarta.persistence.repository.example.BrewerEntity;
 import com.chavaillaz.jakarta.persistence.repository.example.CoffeeEntity;
 import com.chavaillaz.jakarta.persistence.repository.example.CoffeeEntity_;
 import com.chavaillaz.jakarta.persistence.repository.example.Coffees;
+import com.chavaillaz.jakarta.persistence.repository.example.DrinkEntity;
+import com.chavaillaz.jakarta.persistence.repository.example.EspressoMachineEntity;
+import com.chavaillaz.jakarta.persistence.repository.example.LoanEntity;
+import com.chavaillaz.jakarta.persistence.repository.example.LoanEntity_;
 import com.chavaillaz.jakarta.persistence.repository.example.Roast;
 import com.chavaillaz.jakarta.persistence.repository.example.RoasterEntity;
 import com.chavaillaz.jakarta.persistence.repository.example.RoasterEntity_;
@@ -51,7 +64,8 @@ class EntityQueriesTest extends HibernateTest {
 
     @BeforeAll
     static void setupAll() {
-        setupSessionFactory(CoffeeEntity.class, RoasterEntity.class, TastingNoteEntity.class);
+        setupSessionFactory(CoffeeEntity.class, RoasterEntity.class, TastingNoteEntity.class,
+                LoanEntity.class, BrewerEntity.class, EspressoMachineEntity.class, DrinkEntity.class);
     }
 
     @BeforeEach
@@ -261,6 +275,47 @@ class EntityQueriesTest extends HibernateTest {
                 .singleElement(as(STRING))
                 .as("the ordering reaches the roaster through the join the criteria already made")
                 .containsOnlyOnce("join roaster");
+    }
+
+    @Test
+    @DisplayName("orders on the association itself when the criteria joins it under a condition, which leaves some out")
+    void ordersNextToAJoinWithACondition() {
+        CoffeeEntity castillo = coffee("Castillo");
+        castillo.setRoaster(roaster("Nomad Coffee", "Spain"));
+        persist(castillo.getRoaster(), castillo);
+
+        PaginationResult<CoffeeEntity> result = withQueries((queries, context) -> queries.search(
+                context,
+                null,
+                (criteriaBuilder, query, root) -> {
+                    Join<CoffeeEntity, RoasterEntity> french = root.join(CoffeeEntity_.roaster, LEFT);
+                    french.on(criteriaBuilder.equal(french.get(RoasterEntity_.country), "France"));
+                    return criteriaBuilder.conjunction();
+                },
+                Pageable.sortedBy(Sort.parse("roaster.name,name"))));
+
+        assertThat(namesOf(result)).containsExactly(HARRAR, SIDAMO, YIRGACHEFFE, BLUE_MOUNTAIN, BOURBON_POINTU, GEISHA, KONA, "Castillo");
+    }
+
+    @Test
+    @DisplayName("orders on the association itself when the criteria treats it as a subtype, which keeps the others out")
+    void ordersNextToATreatedJoin() {
+        BrewerEntity mokaPot = new BrewerEntity();
+        mokaPot.setName("Moka Pot");
+        BrewerEntity rancilio = machine("Rancilio Silvia");
+        BrewerEntity gaggia = machine("Gaggia Classic");
+        persist(mokaPot, rancilio, gaggia, loan(mokaPot, 1, "Ada"), loan(rancilio, 1, "Grace"), loan(gaggia, 1, "Edsger"));
+
+        List<LoanEntity> loans = inTransaction(entityManager -> EntityQueries.of(LoanEntity.class).search(
+                new TestContext<>(entityManager, (builder, root) -> List.of(), Map.of()),
+                null,
+                (criteriaBuilder, query, root) -> {
+                    criteriaBuilder.treat(root.join(LoanEntity_.brewer), EspressoMachineEntity.class);
+                    return criteriaBuilder.conjunction();
+                },
+                Pageable.sortedBy(Sort.parse("brewer.name")))).items();
+
+        assertThat(loans).extracting(LoanEntity::getBorrower).containsExactly("Edsger", "Grace");
     }
 
     @Test
