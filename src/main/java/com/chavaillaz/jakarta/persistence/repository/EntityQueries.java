@@ -381,8 +381,8 @@ public class EntityQueries<E> {
      * Builds the predicate keeping the entities matching the given restriction and criteria as a semi join: both
      * are applied to a correlated {@code exists} subquery, which never duplicates the root entity.
      * <p>
-     * A {@code distinct} would not be portable: a {@code select distinct} may only be ordered by expressions of its
-     * select list, which PostgreSQL and Oracle enforce as soon as the ordering reaches a joined attribute.
+     * A {@code distinct} would not do: a {@code select distinct} may only be ordered by expressions of its select
+     * list, which the databases enforce as soon as the ordering reaches a joined attribute.
      *
      * @param criteriaBuilder The builder to use
      * @param query           The query being built, to create the subquery from

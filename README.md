@@ -304,9 +304,9 @@ before the first page is read.
 
 That check is against the mapping and not against the rows, because the symptom is not: a seek compares a key
 against the boundary one, and a comparison against `null` is never true, so no row carrying a `null` key survives
-it. Where those rows sit is up to the database, and it decides what you see — H2 and MySQL sort them first in an
-ascending order, so the very first page lands on one and the token issued for it is refused; PostgreSQL and Oracle
-sort them last there, and every database does in a descending order, so the walk simply ends on the last non-null
+it. Where those rows sit is up to the database, and it decides what you see — H2, MySQL and SQL Server sort them first
+in an ascending order and last in a descending one, PostgreSQL and Oracle the other way round. Sorted first, the very
+first page lands on one and the token issued for it is refused; sorted last, the walk simply ends on the last non-null
 key and drops the rest without a word. Declare the column `nullable = false`, or order on something else.
 
 The `getDefaultOrders()` hook is given the raw `CriteriaBuilder` and `Root`, so a default ordering on a nested
@@ -508,8 +508,8 @@ A restriction or a criteria joining a to-many association would return an entity
 children. The repository moves such predicates into a correlated `exists` subquery rather than deduplicating the
 rows with a `distinct`: the row is never duplicated in the first place, so the count matches the results, the
 pagination cannot lose a row to a duplicated one, and the ordering stays free to reach a joined attribute — which
-a `select distinct` is not, PostgreSQL and Oracle rejecting an `order by` on an expression outside its select
-list, where H2 and MySQL accept it.
+a `select distinct` is not, an `order by` on an expression outside its select list being rejected by H2, PostgreSQL,
+Oracle and SQL Server, and by MySQL unless its `ONLY_FULL_GROUP_BY` mode is turned off.
 
 A criteria may fetch what its caller reads next, as `root.fetch(CoffeeEntity_.notes, JoinType.LEFT)` does. A page
 then selects its entities without the fetched collection, whose rows it would otherwise limit instead of them, and
