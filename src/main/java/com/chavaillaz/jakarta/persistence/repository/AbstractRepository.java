@@ -929,6 +929,12 @@ public abstract class AbstractRepository<E extends Identifiable<I>, I> implement
      * still accumulates them. The generated identifiers are the only state guaranteed on the given entities, and
      * only the number of saved entities is returned, returning the copies a merge makes being what holding a batch
      * of would defeat.
+     * <p>
+     * An association to an entity that several of the saved ones share may cascade {@code PERSIST} and {@code MERGE},
+     * but not {@code DETACH}, which {@code CascadeType.ALL} includes: that entity would leave the persistence context
+     * with the first batch, and fail to be persisted again with the next one. Nor may an entity that stays managed hold
+     * the saved ones in an association cascading {@code PERSIST}: the next flush, or the commit, would find them
+     * detached and fail the same way.
      *
      * @param entities  The entities to save
      * @param batchSize The number of entities saved between two flushes, which must be strictly positive
