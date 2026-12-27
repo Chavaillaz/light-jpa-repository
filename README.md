@@ -145,6 +145,9 @@ public class CoffeeEntity implements Identifiable<Long> {
     @Column(nullable = false)
     private int strength;
 
+    @Column(nullable = false)
+    private BigDecimal price;
+
     @ManyToOne(fetch = LAZY)
     @JoinColumn(name = "roaster_id")
     private RoasterEntity roaster;
@@ -262,6 +265,8 @@ decouple their public naming from the entity one — an extension built on top, 
 protected Map<String, String> searchableProperties() {
     return Map.of(
             "name", "name",
+            "strength", "strength",
+            "price", "price",
             "roaster", "roaster.name");
 }
 
