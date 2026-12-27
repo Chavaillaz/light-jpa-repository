@@ -6,11 +6,14 @@ import static com.chavaillaz.jakarta.persistence.repository.example.SampleEntity
 import static java.time.ZoneOffset.UTC;
 import static java.time.ZoneOffset.ofHours;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 
 import jakarta.persistence.EntityManager;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
+import java.time.YearMonth;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -204,6 +207,74 @@ class LotCursorTest extends HibernateTest {
             // Oracle is also asked for the order of the texts
             assertThat(statements()).filteredOn(statement -> statement.contains("from lot")).hasSize(expected);
         });
+    }
+
+    @ParameterizedTest(name = "with {0} lots")
+    @ValueSource(ints = {0, 1, 3})
+    @DisplayName("refuses a type no token carries before a single row is read, however few there are")
+    void refusesATypeNoTokenCarries(int lots) {
+        persist(Stream.generate(() -> lot("Finca", 1)).limit(lots).toArray());
+
+        runInTransaction(entityManager -> {
+            recordStatements();
+            assertThatIllegalArgumentException()
+                    .isThrownBy(() -> page(entityManager, LotEntity.class, null, 2, Sort.parse("harvestedIn")))
+                    .withMessage("Cannot build a cursor on property harvestedIn: java.time.YearMonth is not a supported cursor key type");
+            assertThat(statements()).isEmpty();
+        });
+    }
+
+    @Test
+    @DisplayName("walks a type only the codec of the repository carries")
+    void walksOnATypeOfTheRepository() {
+        persist(Stream.of(3, 1, 2, 1)
+                .map(month -> {
+                    LotEntity lot = lot("Finca", 1);
+                    lot.setHarvestedIn(YearMonth.of(2024, month));
+                    return lot;
+                })
+                .toArray());
+
+        runInTransaction(entityManager -> assertThat(walkOnAnyType(entityManager, LotEntity.class, "harvestedIn"))
+                .extracting(lot -> lot.getHarvestedIn().getMonthValue())
+                .containsExactly(1, 1, 2, 3));
+    }
+
+    @Test
+    @DisplayName("refuses a key that is not comparable on the first page, rather than once the second one seeks from it")
+    void refusesAKeyThatIsNotComparable() {
+        LotEntity lot = lot("Finca", 1);
+        persist(lot, sample("Ada", 1, lot), sample("Ada", 2, lot));
+
+        runInTransaction(entityManager -> assertThatIllegalArgumentException()
+                .isThrownBy(() -> walkOnAnyType(entityManager, SampleEntity.class, "lot"))
+                .withMessageContaining("Cannot build a cursor on property lot")
+                .withMessageContaining("is not comparable"));
+    }
+
+    /**
+     * Walks an ordering one row at a time in a repository whose codec carries keys of any type, bounded by more rows than
+     * any test stores, so that a walk that never ends fails the test rather than hangs it.
+     */
+    private static <E> List<E> walkOnAnyType(EntityManager entityManager, Class<E> type, String sort) {
+        Map<String, Object> keys = new HashMap<>();
+        CursorKeyCodec codec = new CursorKeyCodec() {
+
+            @Override
+            public String format(String property, @Nullable Object value) {
+                String key = property + keys.size();
+                keys.put(key, value);
+                return key;
+            }
+
+            @Override
+            public <Y> Y parse(String value, Class<Y> type) {
+                return type.cast(keys.get(value));
+            }
+
+        };
+        RepositoryContext<E> context = new TestContext<>(entityManager, (builder, root) -> List.of(), Map.of(), CursorCodec.DEFAULT, codec);
+        return Cursors.stream(cursor -> EntityQueries.of(type).scroll(context, null, null, cursor), Sort.parse(sort), 1).limit(9).toList();
     }
 
     @Test

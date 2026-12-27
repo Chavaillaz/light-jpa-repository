@@ -349,11 +349,15 @@ public class EntityOrdering<E> {
      * attribute of a nested path, an optional association leaving the key {@code null} as an optional column
      * does. An embeddable is skipped in favour of its components, being no key of its own.
      * <p>
+     * An attribute of a type no token carries is refused along with them, which would otherwise only show on a page that
+     * another one follows. A codec of the repository is left to refuse it itself, since it alone knows what it carries.
+     * <p>
      * Only the cursor queries check this, an offset query ordering on a nullable attribute perfectly well.
      *
      * @param context  The repository the query is written for
      * @param property The resolved entity attribute path to check
-     * @throws IllegalArgumentException if any attribute of the path is nullable
+     * @throws IllegalArgumentException if any attribute of the path is nullable, or if the last one is of a type the
+     *                                  default codec does not support, unless the repository has a codec of its own
      */
     protected void requireSeekable(RepositoryContext<E> context, String property) {
         ManagedType<?> owner = context.entityManager().getMetamodel().entity(entityType);
@@ -370,6 +374,14 @@ public class EntityOrdering<E> {
             }
             if (type instanceof ManagedType<?> managed) {
                 owner = managed;
+            }
+        }
+
+        if (context.cursorKeyCodec() == CursorKeyCodec.DEFAULT) {
+            Root<E> root = context.entityManager().getCriteriaBuilder().createQuery(entityType).from(entityType);
+            Class<?> type = AttributePaths.javaTypeOf(AttributePaths.path(root, property));
+            if (!CursorValues.isSupported(type)) {
+                throw new IllegalArgumentException("Cannot build a cursor on property %s: %s is not a supported cursor key type".formatted(property, type.getName()));
             }
         }
     }

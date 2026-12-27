@@ -9,7 +9,7 @@ import org.jspecify.annotations.Nullable;
  * It handles a single key of a position, independently of the {@link CursorCodec} encoding the whole position into
  * the token. Override it to support an attribute type {@link CursorValues} does not, such as a custom identifier
  * type or one behind an attribute converter, or to carry a precision the default representation drops, typically
- * delegating to {@link #DEFAULT} for every other type.
+ * delegating to {@link #DEFAULT} for every other type. The type must be {@link Comparable}.
  * <p>
  * A key must read back as the very value it was written from. A page is sought from the stored boundary row, found by
  * its identifier, but from the keys themselves once that row is deleted or changed: another value would then start it

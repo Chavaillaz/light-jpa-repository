@@ -13,6 +13,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.IntStream;
 
+import org.jspecify.annotations.Nullable;
+
 /**
  * Keyset helpers of the cursor pagination, building the {@code ORDER BY} clause, the seek predicate and the
  * boundary keys of a query from a {@link EntityOrdering#resolveSort(RepositoryContext, Sort) resolved ordering},
@@ -139,12 +141,13 @@ public final class Keysets {
      * @param sort  The resolved ordering the keys were selected for
      * @param codec The codec formatting each key into its textual representation
      * @return The textual keys, in the ordering order
-     * @throws IllegalArgumentException if one of the keys is {@code null} or of a type the codec does not support
+     * @throws IllegalArgumentException if one of the keys is {@code null}, of a type the codec does not support or not
+     *                                  comparable
      */
     public static List<String> selectedValuesOf(Tuple row, Sort sort, CursorKeyCodec codec) {
         List<SortCriterion> criteria = sort.criteria();
         return IntStream.range(0, criteria.size())
-                .mapToObj(index -> codec.format(criteria.get(index).property(), row.get(index + 1)))
+                .mapToObj(index -> format(codec, criteria.get(index).property(), row.get(index + 1)))
                 .toList();
     }
 
@@ -160,14 +163,32 @@ public final class Keysets {
      * @param sort   The resolved ordering
      * @param codec  The codec formatting each key into its textual representation
      * @return The textual keys, in the ordering order
-     * @throws IllegalArgumentException if one of the keys is {@code null}, of a type the codec does not support, or
-     *                                  cannot be read on the entity
+     * @throws IllegalArgumentException if one of the keys is {@code null}, of a type the codec does not support, not
+     *                                  comparable, or cannot be read on the entity
      * @throws IllegalStateException    if the accessor of a cursor key cannot be invoked
      */
     public static List<String> valuesOf(Object entity, Sort sort, CursorKeyCodec codec) {
         return sort.criteria().stream()
-                .map(criterion -> codec.format(criterion.property(), AttributePaths.read(entity, criterion.property())))
+                .map(criterion -> format(codec, criterion.property(), AttributePaths.read(entity, criterion.property())))
                 .toList();
+    }
+
+    /**
+     * Formats an ordering key, refusing one that is not comparable even though the codec supports it, since the next page
+     * could not be {@link Bound sought} from it.
+     *
+     * @param codec    The codec formatting the key into its textual representation
+     * @param property The property the key belongs to
+     * @param value    The key to format
+     * @return The textual key
+     * @throws IllegalArgumentException if the key is {@code null}, of a type the codec does not support or not comparable
+     */
+    private static String format(CursorKeyCodec codec, String property, @Nullable Object value) {
+        String key = codec.format(property, value);
+        if (value != null && !(value instanceof Comparable<?>)) {
+            throw new IllegalArgumentException("Cannot build a cursor on property %s: %s is not comparable".formatted(property, value.getClass().getName()));
+        }
+        return key;
     }
 
     /**

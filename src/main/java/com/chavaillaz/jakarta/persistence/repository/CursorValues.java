@@ -179,6 +179,16 @@ public final class CursorValues {
     }
 
     /**
+     * Checks that {@link #parse} reads a key back into the given type.
+     *
+     * @param type The Java type of the attribute, as reported by the metamodel
+     * @return {@code true} if the type is a supported cursor key type, {@code false} otherwise
+     */
+    static boolean isSupported(Class<?> type) {
+        return type.isEnum() || PARSERS.containsKey(primitiveToWrapper(type));
+    }
+
+    /**
      * Parses a textual cursor key back into the Java type the metamodel reports for the attribute.
      * <p>
      * The type is only known at runtime, from the path being sought on, so the returned value cannot be checked
