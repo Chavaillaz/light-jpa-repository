@@ -544,7 +544,11 @@ context and detaches the saved entities every `batchSize` entities (defaulting t
 generates, which Hibernate sends one at a time to read that identifier back. The entities you already hold stay
 managed, unless a saved entity is a detached copy of one of them or reaches one through a detach cascade; an entity
 the saved ones reference without cascading stays managed as well, so a load referencing a distinct entity per row
-still accumulates them.
+still accumulates them. An association to an entity that several of the saved ones share, such as the roaster of the
+coffees, may cascade `PERSIST` and `MERGE`, but not `DETACH`, which `CascadeType.ALL` includes: the roaster would leave
+the persistence context with the first batch, and fail to be persisted again with the next one. Nor may an entity that
+stays managed, such as that roaster, hold the saved coffees in an association cascading `PERSIST`: the next flush, or
+the commit, would find them detached and fail the same way.
 
 ## Locking
 
