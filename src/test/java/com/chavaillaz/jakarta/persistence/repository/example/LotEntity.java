@@ -4,14 +4,17 @@ import static jakarta.persistence.GenerationType.IDENTITY;
 import static java.time.ZoneOffset.UTC;
 import static org.hibernate.annotations.TimeZoneStorageType.COLUMN;
 
+import jakarta.persistence.AttributeConverter;
 import jakarta.persistence.Column;
 import jakarta.persistence.Convert;
+import jakarta.persistence.Converter;
 import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
+import java.time.YearMonth;
 import java.util.UUID;
 
 import lombok.Getter;
@@ -72,6 +75,13 @@ public class LotEntity implements Identifiable<Long> {
     @Convert(converter = NumericBooleanConverter.class)
     private boolean washed;
 
+    /**
+     * Deliberately of a type only a codec of the repository can write into a token.
+     */
+    @Convert(converter = MonthConverter.class)
+    @Column(nullable = false, length = 7)
+    private YearMonth harvestedIn = YearMonth.of(2023, 11);
+
     public static LotEntity lot(String farm, float price) {
         LotEntity lot = new LotEntity();
         lot.setFarm(farm);
@@ -82,6 +92,21 @@ public class LotEntity implements Identifiable<Long> {
     @Override
     public String toString() {
         return "Lot[%d, %s, %s, %s]".formatted(id, farm, price, shippedAt);
+    }
+
+    @Converter
+    static class MonthConverter implements AttributeConverter<YearMonth, String> {
+
+        @Override
+        public String convertToDatabaseColumn(YearMonth month) {
+            return month.toString();
+        }
+
+        @Override
+        public YearMonth convertToEntityAttribute(String column) {
+            return YearMonth.parse(column);
+        }
+
     }
 
 }

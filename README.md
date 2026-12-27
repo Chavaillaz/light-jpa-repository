@@ -351,10 +351,11 @@ predicate would then compare terms the `ORDER BY` never used.
 The `next` and `previous` tokens returned in a `CursorResult` are opaque: send them back as is to navigate, never
 build or parse them yourself. A token is bound to the ordering it was issued for and is rejected if replayed on
 another one. Every ordering key must be a non-nullable, non-collection attribute of a supported type (the primitive
-wrapper types, `String`, `UUID`, the `java.time` types, `Date`, `BigDecimal` and `BigInteger`, and enums), which is
-checked against the mapping on the first page rather than discovered halfway through a walk. An identifier made of
-several attributes counts as that many keys, an association it holds being read as the identifier of its target, such
-as `roaster.id`.
+wrapper types, `String`, `UUID`, `Date`, `BigDecimal` and `BigInteger`, enums, and from `java.time` `Instant`,
+`LocalDate`, `LocalTime`, `LocalDateTime`, `OffsetTime`, `OffsetDateTime`, `ZonedDateTime`, `Year` and `Duration`),
+which is checked against the mapping before the first page is read, however few rows there are, rather than discovered
+halfway through a walk. An identifier made of several attributes counts as that many keys, an association it holds
+being read as the identifier of its target, such as `roaster.id`.
 
 #### What it asks of the database
 
@@ -410,6 +411,9 @@ protected CursorKeyCodec cursorKeyCodec() {
 What `format` writes, `parse` must read back as the very same value: a key that does not round-trip would make the
 seek start from somewhere other than the boundary row once that row is deleted or changed, or at once when the key is
 part of the identifier. A page bringing the boundary row back is refused rather than walked forever.
+
+The type must be `Comparable`. Your codec alone knows what it carries, so ordering on a type it refuses only fails once a
+page is followed by another, and not before the first one is read.
 
 #### Signing or encrypting the tokens
 
