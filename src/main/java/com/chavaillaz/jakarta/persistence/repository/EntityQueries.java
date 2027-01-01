@@ -12,6 +12,7 @@ import static org.hibernate.query.sqm.tree.SqmJoinType.LEFT;
 import jakarta.persistence.LockModeType;
 import jakarta.persistence.OptimisticLockException;
 import jakarta.persistence.Tuple;
+import jakarta.persistence.criteria.AbstractQuery;
 import jakarta.persistence.criteria.CommonAbstractCriteria;
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.CriteriaDelete;
@@ -33,6 +34,8 @@ import org.hibernate.engine.spi.EntityEntry;
 import org.hibernate.engine.spi.PersistenceContext;
 import org.hibernate.engine.spi.SessionImplementor;
 import org.hibernate.query.SelectionQuery;
+import org.hibernate.query.criteria.HibernateCriteriaBuilder;
+import org.hibernate.query.criteria.JpaCriteriaQuery;
 import org.hibernate.query.restriction.Restriction;
 import org.hibernate.query.specification.SelectionSpecification;
 import org.hibernate.query.sqm.tree.SqmCopyContext;
@@ -277,11 +280,9 @@ public class EntityQueries<E> {
             return criteria;
         }
 
-        // An outer fetch nothing refers to selects nothing, which a database is not able to tell. A root treated as a
-        // subtype has to be semi joined all the same, Hibernate counting it as if it held nothing else
+        // An outer fetch nothing refers to selects nothing, which a database is not able to tell
         List<SqmJoin<?, ?>> leftOut = leaveOutCollections(root);
-        if (root.getSqmTreats().isEmpty()
-                && joinsOf(root).noneMatch(EntityQueries::isCollection)
+        if (joinsOf(root).noneMatch(EntityQueries::isCollection)
                 && leftOut.stream().allMatch(join -> join.getSqmJoinType() == LEFT)
                 && !refersTo(applied, leftOut)) {
             return (criteriaBuilder, query, limited) -> {
@@ -298,6 +299,9 @@ public class EntityQueries<E> {
      * decides which entities match. Hibernate leaves such a fetch and the joins behind it out of a count, and would
      * reach what the criteria refers to there through an inner join: they are then turned into plain joins, which it
      * keeps.
+     * <p>
+     * A root treated as a subtype has to be selected, see {@link #isTreated(Root)}, which Hibernate only does to count
+     * distinct entities.
      *
      * @param context   The repository the query is written for
      * @param limitable The criteria of the query, see {@link #limitable(RepositoryContext, Criteria)}
@@ -310,6 +314,13 @@ public class EntityQueries<E> {
 
         CriteriaQuery<E> applied = applied(context, null, limitable);
         SqmRoot<?> root = rootOf(applied);
+        if (isTreated(root)) {
+            return (criteriaBuilder, query, counted) -> {
+                ((AbstractQuery<?>) query).distinct(true);
+                return limitable.toPredicate(criteriaBuilder, query, counted);
+            };
+        }
+
         List<SqmJoin<?, ?>> leftOut = joinsOf(root)
                 .filter(join -> isFetched(join) && join.getSqmJoinType() == LEFT)
                 .flatMap(EntityQueries::withJoins)
@@ -323,6 +334,17 @@ public class EntityQueries<E> {
             joinsOf(counted).filter(EntityQueries::isFetched).forEach(join -> ((SqmAttributeJoin<?, ?>) join).clearFetched());
             return predicate;
         };
+    }
+
+    /**
+     * Checks whether a criteria treats the entity as a subtype, to read an attribute of that subtype. Hibernate then
+     * reads the root as if it held nothing else, unless the query selects it.
+     *
+     * @param root The root the criteria was applied to
+     * @return {@code true} if the root is treated as a subtype, {@code false} otherwise
+     */
+    private static boolean isTreated(Root<?> root) {
+        return !((SqmRoot<?>) root).getSqmTreats().isEmpty();
     }
 
     /**
@@ -542,7 +564,7 @@ public class EntityQueries<E> {
      * Checks whether at least one entity matches the given restriction and additional criteria.
      * <p>
      * Unlike {@link #count(RepositoryContext, Restriction, Criteria)}, the database stops at the first matching row,
-     * and only a literal is selected, so no entity is hydrated.
+     * and no entity is hydrated.
      *
      * @param context     The repository the query is written for
      * @param restriction The restriction to apply, {@code null} or {@link Restriction#unrestricted()} to match all
@@ -551,10 +573,9 @@ public class EntityQueries<E> {
      * @return {@code true} if at least one entity matches, {@code false} otherwise
      */
     public boolean exists(RepositoryContext<E> context, @Nullable Restriction<? super E> restriction, @Nullable Criteria<E> criteria) {
-        CriteriaBuilder criteriaBuilder = context.entityManager().getCriteriaBuilder();
-        CriteriaQuery<Integer> query = criteriaBuilder.createQuery(Integer.class);
+        HibernateCriteriaBuilder criteriaBuilder = sessionOf(context).getCriteriaBuilder();
+        JpaCriteriaQuery<Object> query = criteriaBuilder.createQuery(Object.class);
         Root<E> root = query.from(entityType);
-        query.select(criteriaBuilder.literal(1));
 
         // Semi joined when it fetches anything, which only a query selecting the entity can do
         Predicate predicate = criteria != null && joinsOf(rootOf(applied(context, null, criteria))).anyMatch(EntityQueries::isFetched)
@@ -564,9 +585,16 @@ public class EntityQueries<E> {
             query.where(predicate);
         }
 
+        // Selecting a root treated as a subtype would load it, which counting a first distinct one does not
+        if (isTreated(root)) {
+            return sessionOf(context)
+                    .createSelectionQuery(query.select(root).distinct(true).fetch(1))
+                    .getResultCount() > 0;
+        }
+
         // Left unordered, and listed since getSingleResult() throws when nothing matches
         return !context.entityManager()
-                .createQuery(query)
+                .createQuery(query.select(criteriaBuilder.literal(1)))
                 .setMaxResults(1)
                 .getResultList()
                 .isEmpty();
@@ -578,7 +606,9 @@ public class EntityQueries<E> {
      * This is a bulk deletion: it does not cascade, does not honour {@code orphanRemoval}, does not run the
      * {@code @PreRemove} callbacks and leaves the already loaded entities in the persistence context. It cannot
      * join an association either, so restrict on the attributes of the entity itself, or use a subquery such as
-     * {@link Criteria#exists(Class, String, java.util.function.BiFunction)}.
+     * {@link Criteria#exists(Class, String, java.util.function.BiFunction)}. To restrict on the attributes of a
+     * subtype, delete with the queries of that subtype: Hibernate can fail on a criteria treating the entity as one,
+     * or find fewer entities than a search.
      * <p>
      * It must not be restricted by a collection the entity holds in a table of its own, be it an element collection or
      * an association with a join table: Hibernate empties that table for the matching entities first, and then finds
