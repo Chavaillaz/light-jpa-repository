@@ -13,11 +13,14 @@ import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.coff
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.namesOf;
 import static jakarta.persistence.criteria.JoinType.INNER;
 import static jakarta.persistence.criteria.JoinType.LEFT;
+import static org.assertj.core.api.Assertions.as;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
+import static org.assertj.core.api.InstanceOfAssertFactories.STRING;
 import static org.junit.jupiter.api.Named.named;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 
+import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.From;
 import jakarta.persistence.criteria.JoinType;
 import jakarta.persistence.criteria.Predicate;
@@ -94,9 +97,13 @@ class CoffeeFetchTest extends HibernateTest {
      * Fetches a single entity and filters on it, which multiplies no row.
      */
     @SuppressWarnings("unchecked")
-    private static Criteria<CoffeeEntity> fetchingRoaster() {
+    private static Criteria<CoffeeEntity> fetchingRoaster(BiFunction<CriteriaBuilder, From<CoffeeEntity, RoasterEntity>, Predicate> filter) {
         return (criteriaBuilder, query, root) ->
-                ((From<CoffeeEntity, RoasterEntity>) root.fetch(CoffeeEntity_.roaster, LEFT)).get(RoasterEntity_.name).isNotNull();
+                filter.apply(criteriaBuilder, (From<CoffeeEntity, RoasterEntity>) root.fetch(CoffeeEntity_.roaster, LEFT));
+    }
+
+    private static Criteria<CoffeeEntity> fetchingRoaster() {
+        return fetchingRoaster((criteriaBuilder, roaster) -> roaster.get(RoasterEntity_.name).isNotNull());
     }
 
     /**
@@ -153,6 +160,42 @@ class CoffeeFetchTest extends HibernateTest {
 
         assertThat(namesOf(page)).containsExactly(BLUE_MOUNTAIN, BOURBON_POINTU);
         assertThat(page.totalItems()).isEqualTo(MENU.size());
+    }
+
+    @Test
+    @DisplayName("counts what it returns when it filters through an association it fetches, which some entities lack")
+    void countsThroughAnAssociation() {
+        Criteria<CoffeeEntity> unnamedOrKaldi = fetchingRoaster((criteriaBuilder, roaster) -> criteriaBuilder.or(
+                roaster.get(RoasterEntity_.name).isNull(),
+                criteriaBuilder.equal(roaster.get(RoasterEntity_.name), "Kaldi Roasting")));
+
+        PaginationResult<CoffeeEntity> all = withQueries((queries, context) -> queries.search(context, null, unnamedOrKaldi, Pageable.UNPAGED));
+        PaginationResult<CoffeeEntity> page = withQueries((queries, context) -> queries.search(context, null, unnamedOrKaldi, Pageable.of(0, 1)));
+        long count = withQueries((queries, context) -> queries.count(context, null, unnamedOrKaldi));
+
+        assertThat(namesOf(all)).containsExactly(HARRAR, LIBERICA, SIDAMO, YIRGACHEFFE);
+        assertThat(page.items()).singleElement().satisfies(coffee -> assertThat(Hibernate.isInitialized(coffee.getRoaster())).isTrue());
+        assertThat(page.totalItems()).isEqualTo(4);
+        assertThat(count).isEqualTo(4);
+    }
+
+    @Test
+    @DisplayName("counts what it returns when an inner fetch behind an outer one leaves some entities out")
+    void countsBehindAnOuterFetch() {
+        runInTransaction(entityManager -> entityManager.persist(coffee("Excelsa").addNote("Woody")));
+        Criteria<TastingNoteEntity> roasted = (criteriaBuilder, query, root) -> {
+            root.fetch(TastingNoteEntity_.coffee, LEFT).fetch(CoffeeEntity_.roaster, INNER);
+            return criteriaBuilder.conjunction();
+        };
+
+        runInTransaction(entityManager -> {
+            EntityQueries<TastingNoteEntity> queries = EntityQueries.of(TastingNoteEntity.class);
+            RepositoryContext<TastingNoteEntity> context = new TestContext<>(entityManager, (builder, root) -> List.of(), Map.of());
+
+            assertThat(queries.search(context, null, roasted, Pageable.UNPAGED).items()).hasSize(9);
+            assertThat(queries.search(context, null, roasted, Pageable.of(0, 1)).totalItems()).isEqualTo(9);
+            assertThat(queries.count(context, null, roasted)).isEqualTo(9);
+        });
     }
 
     @ParameterizedTest(name = "with {0}")
@@ -229,6 +272,20 @@ class CoffeeFetchTest extends HibernateTest {
         withQueries((queries, context) -> queries.count(context, null, Criteria.allOf(fetchingNotes(LEFT), fetchingRoaster())));
 
         assertThat(statements()).hasSize(3).noneMatch(statement -> statement.contains("tasting_note"));
+    }
+
+    @Test
+    @DisplayName("counts without an association to a single entity it only fetches")
+    void countsWithoutTheAssociation() {
+        Criteria<CoffeeEntity> fetching = (criteriaBuilder, query, root) -> {
+            root.fetch(CoffeeEntity_.roaster, LEFT);
+            return criteriaBuilder.conjunction();
+        };
+        recordStatements();
+
+        withQueries((queries, context) -> queries.count(context, null, fetching));
+
+        assertThat(statements()).singleElement(as(STRING)).doesNotContain("roaster");
     }
 
 }

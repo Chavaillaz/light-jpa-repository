@@ -136,6 +136,19 @@ class EntityQueriesTest extends HibernateTest {
     }
 
     @Test
+    @DisplayName("counts what the requested ordering returns, whatever the default one would leave out")
+    void countsWithTheRequestedOrdering() {
+        persist(coffee("Liberica"));
+        BiFunction<CriteriaBuilder, Root<CoffeeEntity>, List<Order>> byRoaster =
+                (builder, root) -> List.of(builder.asc(root.join(CoffeeEntity_.roaster).get(RoasterEntity_.name)));
+
+        PaginationResult<CoffeeEntity> result = inTransaction(entityManager -> EntityQueries.of(CoffeeEntity.class)
+                .search(new TestContext<>(entityManager, byRoaster, Map.of()), null, null, Pageable.of(0, 1, Sort.parse("name"))));
+
+        assertThat(result.totalItems()).as("the coffee having no roaster is returned too").isEqualTo(8);
+    }
+
+    @Test
     @DisplayName("returns everything as a single page when unpaged")
     void returnsASinglePage() {
         PaginationResult<CoffeeEntity> result = withQueries((queries, context) -> queries.search(context, null, null, Pageable.UNPAGED));
