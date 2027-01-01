@@ -5,10 +5,12 @@ import static com.chavaillaz.jakarta.persistence.repository.Pageable.unpaged;
 
 import jakarta.persistence.LockModeType;
 import jakarta.persistence.OptimisticLockException;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
 import org.jspecify.annotations.Nullable;
@@ -352,6 +354,30 @@ public interface Repository<E extends Identifiable<I>, I> {
      * @throws IllegalArgumentException if {@code batchSize} is not strictly positive
      */
     int saveAllInBatches(Collection<E> entities, int batchSize);
+
+    /**
+     * Saves the entities of a stream as {@link #saveAllInBatches(Collection, int)} does, reading a batch at a time, for
+     * the ones that do not fit in memory together, such as the lines of a file. Closing the stream is up to the caller.
+     *
+     * @param entities  The entities to save, read by the calling thread even if the stream is parallel
+     * @param batchSize The number of entities saved between two flushes, which must be strictly positive
+     * @return The number of saved entities
+     * @throws IllegalArgumentException if {@code batchSize} is not strictly positive
+     */
+    default int saveStreamInBatches(Stream<E> entities, int batchSize) {
+        List<E> batch = new ArrayList<>();
+        AtomicInteger saved = new AtomicInteger();
+        // Not through its iterator, which reads everything an element is flat mapped to at once
+        entities.sequential().forEachOrdered(entity -> {
+            batch.add(entity);
+            if (batch.size() >= batchSize) {
+                saved.addAndGet(saveAllInBatches(batch, batchSize));
+                batch.clear();
+            }
+        });
+        // The trailing partial batch, which refuses an invalid size even when it is empty
+        return saved.addAndGet(saveAllInBatches(batch, batchSize));
+    }
 
     /**
      * Deletes the entity with the given identifier, doing nothing when it does not exist.
