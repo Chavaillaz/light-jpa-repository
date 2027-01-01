@@ -21,6 +21,7 @@ import java.util.regex.Pattern;
 
 import org.hibernate.Hibernate;
 import org.hibernate.metamodel.mapping.BasicValuedMapping;
+import org.hibernate.metamodel.mapping.EntityAssociationMapping;
 import org.hibernate.metamodel.mapping.ModelPart;
 import org.hibernate.metamodel.mapping.ModelPartContainer;
 import org.hibernate.metamodel.model.domain.EntityDomainType;
@@ -93,14 +94,16 @@ public final class AttributePaths {
      * An inner join drops the entities whose association is {@code null} from the results, while the count,
      * derived from the same query without its {@code order by} clause, still includes them. An intermediate
      * embeddable is joined as well, which costs no join in the emitted SQL, since only a {@link From} can be left
-     * joined to reach an association behind it. A join the query already has is reused, see
+     * joined to reach an association behind it. So is the association a path ends with, unless its foreign key is all
+     * Hibernate reads, see {@link #isRowRead(Path)}. A join the query already has is reused, see
      * {@link #reusedJoin(From, String)}, and a path to the identifier of an entity takes none, see
      * {@link #isIdentifier(Type, String[], int)}.
      *
      * @param parent     The path to resolve the attribute against
      * @param attributes The attributes of the whole path
      * @param index      The index of the attribute to resolve, navigated rather than read unless it is the last one
-     * @return The corresponding path, a join for an intermediate association or embeddable
+     * @return The corresponding path, a join for an intermediate association or embeddable, and for an association read
+     * from its row
      * @throws IllegalArgumentException if the attribute does not exist on the parent path
      * @throws IllegalStateException    if the parent path is a basic attribute, which has nothing to dereference
      */
@@ -108,14 +111,25 @@ public final class AttributePaths {
         Path<?> path = parent.get(attributes[index]);
 
         // A plural attribute is left on its path for the callers to reject, a join on it duplicating the rows
-        if (index < attributes.length - 1
-                && parent instanceof From<?, ?> owner
+        if (parent instanceof From<?, ?> owner
                 && path.getModel() instanceof SingularAttribute<?, ?> singular
-                && (singular.isAssociation() || singular.getType() instanceof EmbeddableType<?>)
+                && (index < attributes.length - 1 ? singular.isAssociation() || singular.getType() instanceof EmbeddableType<?> : isRowRead(path))
                 && !(((SqmPath<?>) parent).getResolvedModel().getPathType() instanceof EntityType<?> entity && isIdentifier(entity, attributes, index))) {
             return reusedJoin(owner, attributes[index]);
         }
         return path;
+    }
+
+    /**
+     * Checks that Hibernate reads the row an association leads to rather than its foreign key, which does not tell
+     * whether the association has a value: it is mapped by the other side, or its row may be missing, softly deleted or
+     * hidden by a restriction.
+     *
+     * @param path The path to the attribute
+     * @return {@code true} if the attribute is such an association, {@code false} otherwise
+     */
+    private static boolean isRowRead(Path<?> path) {
+        return mappingOf(path) instanceof EntityAssociationMapping association && !association.isFkOptimizationAllowed();
     }
 
     /**
