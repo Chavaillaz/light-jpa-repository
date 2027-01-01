@@ -33,7 +33,7 @@ import org.hibernate.SessionCheckMode;
 import org.hibernate.engine.spi.EntityKey;
 import org.hibernate.engine.spi.PersistenceContext;
 import org.hibernate.engine.spi.SessionFactoryImplementor;
-import org.hibernate.engine.spi.SharedSessionContractImplementor;
+import org.hibernate.engine.spi.SessionImplementor;
 import org.hibernate.query.restriction.Restriction;
 import org.jspecify.annotations.Nullable;
 
@@ -250,7 +250,8 @@ public abstract class AbstractRepository<E extends Identifiable<I>, I> implement
      */
     @SuppressWarnings("removal")
     private List<@Nullable E> findMultiple(List<I> ids, int batchSize) {
-        Session session = entityManager.unwrap(Session.class);
+        // The shared entity manager of Spring is a session already, and unwraps nothing outside a transaction
+        Session session = entityManager instanceof Session given ? given : EntityQueries.sessionOf(context);
         FindOption sessionCheck;
         try {
             sessionCheck = SessionCheckMode.ENABLED;
@@ -1012,7 +1013,7 @@ public abstract class AbstractRepository<E extends Identifiable<I>, I> implement
             return false;
         }
 
-        SharedSessionContractImplementor session = entityManager.unwrap(SharedSessionContractImplementor.class);
+        SessionImplementor session = EntityQueries.sessionOf(context);
         EntityKey key = session.generateEntityKey(id, session.getFactory().getMappingMetamodel().getEntityDescriptor(entityType));
         PersistenceContext persistenceContext = session.getPersistenceContext();
         Object held = persistenceContext.getEntity(key);

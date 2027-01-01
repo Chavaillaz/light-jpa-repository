@@ -298,6 +298,16 @@ class CoffeeRepositoryTest extends HibernateTest {
         }
 
         @Test
+        @DisplayName("deletes a detached entity on the entity manager proxy a container injects")
+        void deletesOnAContainerProxy() {
+            CoffeeEntity detached = inTransaction(entityManager -> new CoffeeRepositoryJpa(entityManager).getById(identifier));
+
+            runInTransaction(entityManager -> new CoffeeRepositoryJpa(containerProxy(entityManager)).delete(detached));
+
+            runInTransaction(entityManager -> assertThat(new CoffeeRepositoryJpa(entityManager).count()).isZero());
+        }
+
+        @Test
         @DisplayName("deletes an entity once, whether it is given twice or another deletion already cascades to it")
         void deletesOnce() {
             Map<String, CoffeeEntity> menu = inTransaction(Coffees::persistMenu);
