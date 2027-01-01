@@ -244,6 +244,10 @@ public class CoffeeService implements CoffeeRepository {
 
 Note that this example, extended with a roaster and tasting notes, can be found in the library's tests.
 
+With `@Transactional` on the repository, as above, each call to it runs in a transaction of its own unless its caller
+already started one: a method whose calls belong together has to be `@Transactional` itself. Without CDI, begin and
+commit the transaction yourself: outside one, `save` stores nothing and raises no error.
+
 ## Sorting
 
 A `Sort` is an ordered list of `SortCriterion`, each made of a property name and a direction. It is built from a
@@ -586,6 +590,12 @@ protected Optional<CoffeeEntity> claimStrongest(int strength) {
             Sort.of(SortCriterion.desc(CoffeeEntity_.strength)), LockModeType.PESSIMISTIC_WRITE);
 }
 ```
+
+A lock lasts until the transaction ends, so claim the entity and change it in one `@Transactional` method of the caller:
+called without a transaction, the repository commits its own on return, and another worker claims the same row. Workers
+claiming at the same time select the same first row, so that each waits for the transaction holding it, whatever lock
+timeout the session asks for. When the processing takes long, mark the entity as taken and commit, then process it in
+another transaction, or the workers run one after the other.
 
 Under `READ COMMITTED`, what it returns still matches once locked: an entity that no longer does, another transaction
 having changed it while this one was waiting for its lock, is passed over for the next one, its row staying locked until
