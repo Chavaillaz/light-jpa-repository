@@ -987,11 +987,12 @@ public abstract class AbstractRepository<E extends Identifiable<I>, I> implement
      * @throws OptimisticLockException if the entity is versioned and the detached copy carries another version
      */
     private boolean isAlreadyDeleted(E entity) {
-        I id = entity.getId();
-        if (id == null || entityManager.contains(entity)) {
+        if (entity.getId() == null || entityManager.contains(entity)) {
             return false;
         }
 
+        // Read as the provider holds it, an identifier derived from an association being that association itself
+        Object id = entityManager.getEntityManagerFactory().getPersistenceUnitUtil().getIdentifier(entity);
         SessionImplementor session = EntityQueries.sessionOf(context);
         EntityKey key = session.generateEntityKey(id, session.getFactory().getMappingMetamodel().getEntityDescriptor(entityType));
         PersistenceContext persistenceContext = session.getPersistenceContext();
