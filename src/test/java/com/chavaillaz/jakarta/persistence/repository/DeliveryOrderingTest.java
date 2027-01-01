@@ -69,7 +69,7 @@ class DeliveryOrderingTest extends HibernateTest {
     @DisplayName("counts exactly what such an ordering returns, the count being derived from the same query")
     void countsWhatTheOrderingReturns() {
         Sort sort = Sort.of(SortCriterion.asc("shipment.destination.name"));
-        PaginationResult<DeliveryEntity> page = withRepository(repository -> repository.findAll(Pageable.of(0, 10, sort)));
+        PaginationResult<DeliveryEntity> page = withRepository(repository -> repository.findAll(Pageable.of(0, 2, sort)));
 
         assertThat(page.items()).hasSize(2);
         assertThat(page.totalItems()).as("an inner join would count the pending delivery it dropped").isEqualTo(2);

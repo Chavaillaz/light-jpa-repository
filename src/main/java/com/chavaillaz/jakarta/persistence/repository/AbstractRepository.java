@@ -788,9 +788,10 @@ public abstract class AbstractRepository<E extends Identifiable<I>, I> implement
      * <p>
      * Navigate an association with a left join, such as {@code root.join("roaster", JoinType.LEFT).get("name")},
      * as the repository does for a requested ordering: {@code root.get("roaster").get("name")} is an implicit inner
-     * join, which drops the entities having no roaster from the results while the count, derived from the same
-     * query without its {@code order by} clause, still includes them, and which the cursor pagination, resolving
-     * this ordering into attribute paths it left joins, does not reproduce.
+     * join, which drops the entities having no roaster from the results, while a count, derived from the same query
+     * without its {@code order by} clause, still includes them, so that the total of a page depends on whether it is
+     * full, and which the cursor pagination, resolving this ordering into attribute paths it left joins, does not
+     * reproduce.
      *
      * @param criteriaBuilder The builder to use to create the ordering
      * @param root            The root entity of the query

@@ -502,16 +502,16 @@ public class EntityQueries<E> {
         SelectionQuery<E> query = createQuery(context, restriction, limitable, pageable.sort());
 
         if (pageable.isPaginated()) {
-            // Counted from the same query, save for what it only fetches
-            long totalItems = createQuery(context, restriction, countable(context, limitable), pageable.sort()).getResultCount();
-
             // An offset overflowing an int is rejected by the providers, and such a page is empty anyway
-            if (Pageables.overflows(pageable)) {
-                return PaginationResult.of(List.of(), pageable.page(), pageable.size(), totalItems);
-            }
-
-            List<E> items = query.setPage(toPage(pageable)).getResultList();
+            List<E> items = Pageables.overflows(pageable) ? List.of() : query.setPage(toPage(pageable)).getResultList();
             loadFetched(context, criteria, limitable, items);
+
+            // A page that is not full ends the results, unless it is past them. The total is otherwise counted from the
+            // same query, save for what it only fetches
+            boolean last = items.size() < pageable.size() && (!items.isEmpty() || pageable.page() == 0);
+            long totalItems = last
+                    ? (long) pageable.page() * pageable.size() + items.size()
+                    : createQuery(context, restriction, countable(context, limitable), pageable.sort()).getResultCount();
             return PaginationResult.of(items, pageable.page(), pageable.size(), totalItems);
         }
 
