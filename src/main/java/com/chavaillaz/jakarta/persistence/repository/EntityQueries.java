@@ -294,6 +294,38 @@ public class EntityQueries<E> {
     }
 
     /**
+     * Gets the criteria a query to count is written with: the given one, unless what it fetches with an outer join
+     * decides which entities match. Hibernate leaves such a fetch and the joins behind it out of a count, and would
+     * reach what the criteria refers to there through an inner join: they are then turned into plain joins, which it
+     * keeps.
+     *
+     * @param context   The repository the query is written for
+     * @param limitable The criteria of the query, see {@link #limitable(RepositoryContext, Criteria)}
+     * @return The very same criteria when it matches the same entities without what it fetches
+     */
+    private @Nullable Criteria<E> countable(RepositoryContext<E> context, @Nullable Criteria<E> limitable) {
+        if (limitable == null) {
+            return null;
+        }
+
+        CriteriaQuery<E> applied = applied(context, null, limitable);
+        SqmRoot<?> root = rootOf(applied);
+        List<SqmJoin<?, ?>> leftOut = joinsOf(root)
+                .filter(join -> isFetched(join) && join.getSqmJoinType() == LEFT)
+                .flatMap(EntityQueries::withJoins)
+                .toList();
+        root.removeLeftFetchJoins();
+        if (leftOut.isEmpty() || leftOut.stream().allMatch(join -> join.getSqmJoinType() == LEFT) && !refersTo(applied, leftOut)) {
+            return limitable;
+        }
+        return (criteriaBuilder, query, counted) -> {
+            Predicate predicate = limitable.toPredicate(criteriaBuilder, query, counted);
+            joinsOf(counted).filter(EntityQueries::isFetched).forEach(join -> ((SqmAttributeJoin<?, ?>) join).clearFetched());
+            return predicate;
+        };
+    }
+
+    /**
      * Leaves out of a root the collections it fetches with an outer join, and whatever is joined behind them. The
      * associations to a single entity it fetches stay, as plain joins, since they multiply no row.
      *
@@ -448,8 +480,8 @@ public class EntityQueries<E> {
         SelectionQuery<E> query = createQuery(context, restriction, limitable, pageable.sort());
 
         if (pageable.isPaginated()) {
-            // Counted from the same query, before the pagination is applied
-            long totalItems = query.getResultCount();
+            // Counted from the same query, save for what it only fetches
+            long totalItems = createQuery(context, restriction, countable(context, limitable), pageable.sort()).getResultCount();
 
             // An offset overflowing an int is rejected by the providers, and such a page is empty anyway
             if (Pageables.overflows(pageable)) {
@@ -503,7 +535,7 @@ public class EntityQueries<E> {
      * @return The total number of matching entities
      */
     public long count(RepositoryContext<E> context, @Nullable Restriction<? super E> restriction, @Nullable Criteria<E> criteria) {
-        return createQuery(context, restriction, limitable(context, criteria), Sort.NONE).getResultCount();
+        return createQuery(context, restriction, countable(context, limitable(context, criteria)), Sort.NONE).getResultCount();
     }
 
     /**
