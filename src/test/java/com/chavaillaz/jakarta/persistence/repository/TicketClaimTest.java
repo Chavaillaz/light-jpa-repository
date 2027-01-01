@@ -2,6 +2,7 @@ package com.chavaillaz.jakarta.persistence.repository;
 
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.GEISHA;
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.SIDAMO;
+import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.roaster;
 import static com.chavaillaz.jakarta.persistence.repository.example.RepairEntity.repair;
 import static com.chavaillaz.jakarta.persistence.repository.example.TakeawayTicketEntity.takeaway;
 import static jakarta.persistence.LockModeType.PESSIMISTIC_FORCE_INCREMENT;
@@ -19,6 +20,7 @@ import static org.hibernate.query.restriction.Restriction.greaterThan;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
+import jakarta.persistence.OptimisticLockException;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -31,13 +33,13 @@ import java.util.regex.Pattern;
 
 import org.hibernate.Hibernate;
 import org.hibernate.Session;
-import org.hibernate.StaleObjectStateException;
 import org.hibernate.query.SelectionQuery;
 import org.hibernate.query.restriction.Restriction;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledIfSystemProperty;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
@@ -192,8 +194,7 @@ class TicketClaimTest extends HibernateTest {
                             return claim(EntityQueries.of(TicketEntity.class), entityManager, equal(TicketEntity_.served, false), null, Sort.NONE, PESSIMISTIC_WRITE);
                         },
                         first -> first.setDrink("Ristretto")))
-                // Within an OptimisticLockException wherever the session factory was created through Jakarta Persistence
-                .withRootCauseInstanceOf(StaleObjectStateException.class);
+                .withCauseInstanceOf(OptimisticLockException.class);
     }
 
     @Test
@@ -228,15 +229,74 @@ class TicketClaimTest extends HibernateTest {
     @Test
     @DisplayName("claims an entity read beforehand, and raises its version, in a session skipping the locked rows")
     void claimsInASessionSkippingLockedRows() {
-        persist(takeaway("Espresso", "Ada"));
+        persist(roaster("Kaldi Roasting", "Switzerland"));
 
-        Optional<TicketEntity> ticket = inTransaction(entityManager -> {
+        Optional<RoasterEntity> roaster = inTransaction(entityManager -> {
             entityManager.setProperty(HINT_SPEC_LOCK_TIMEOUT, SKIP_LOCKED_MILLI);
-            entityManager.createQuery("from Ticket", TicketEntity.class).getResultList();
-            return claim(EntityQueries.of(TicketEntity.class), entityManager, null, null, Sort.NONE, PESSIMISTIC_FORCE_INCREMENT);
+            entityManager.createQuery("from Roaster", RoasterEntity.class).getResultList();
+            return claim(EntityQueries.of(RoasterEntity.class), entityManager, null, null, Sort.NONE, PESSIMISTIC_FORCE_INCREMENT);
         });
 
-        assertThat(ticket).hasValueSatisfying(claimed -> assertThat(claimed.getVersion()).isEqualTo(1L));
+        assertThat(roaster).hasValueSatisfying(claimed -> assertThat(claimed.getVersion()).isEqualTo(1L));
+    }
+
+    @Test
+    @DisplayName("raises the version of an entity without locking its collections, which a lock timeout has Hibernate do")
+    void raisesTheVersionWithoutLockingCollections() {
+        runInTransaction(Coffees::persistMenu);
+
+        inTransaction(entityManager -> {
+            entityManager.setProperty(HINT_SPEC_LOCK_TIMEOUT, 1_000);
+            recordStatements();
+            return claim(EntityQueries.of(RoasterEntity.class), entityManager, null, null, Sort.NONE, PESSIMISTIC_FORCE_INCREMENT);
+        });
+
+        assertThat(statements())
+                .as("the roaster is selected then updated, its coffees being left alone")
+                .isNotEmpty()
+                .noneMatch(sql -> sql.contains("coffee"));
+    }
+
+    /**
+     * Oracle limits the rows before it skips any, and finds none.
+     */
+    @Test
+    @DisplayName("takes the next free entity in a session skipping the locked rows")
+    @DisabledIfSystemProperty(named = "database", matches = "oracle")
+    void takesTheNextFreeEntity() {
+        persist(roaster("Kaldi Roasting", "Switzerland"), roaster("Nordic Beans", "Norway"));
+
+        Optional<RoasterEntity> next = inTransaction(entityManager -> {
+            claim(EntityQueries.of(RoasterEntity.class), entityManager, null, null, Sort.NONE, PESSIMISTIC_WRITE);
+            return inTransaction(other -> {
+                other.setProperty(HINT_SPEC_LOCK_TIMEOUT, SKIP_LOCKED_MILLI);
+                return claim(EntityQueries.of(RoasterEntity.class), other, null, null, Sort.NONE, PESSIMISTIC_WRITE);
+            });
+        });
+
+        assertThat(next)
+                .as("the first roaster is held by the other transaction")
+                .hasValueSatisfying(claimed -> assertThat(claimed.getName()).isEqualTo("Nordic Beans"));
+    }
+
+    @Test
+    @DisplayName("lets a versioned entity be written although another transaction changed it while this one was waiting for its lock")
+    void writesAnEntityChangedInTheMeantime() {
+        persist(takeaway("Espresso", "Ada"));
+
+        claimAfter(
+                entityManager -> claim(EntityQueries.of(TicketEntity.class), entityManager, equal(TicketEntity_.served, false), null, Sort.NONE, PESSIMISTIC_WRITE)
+                        .map(ticket -> {
+                            ticket.setDrink("Double " + ticket.getDrink());
+                            return ticket;
+                        }),
+                first -> assertThat(first.getDrink()).isEqualTo("Double Espresso"));
+
+        List<TicketEntity> tickets = inTransaction(entityManager -> entityManager.createQuery("from Ticket", TicketEntity.class).getResultList());
+        assertThat(tickets)
+                .extracting(TicketEntity::getDrink)
+                .as("doubled by each of the transactions")
+                .containsExactly("Double Double Espresso");
     }
 
     @ParameterizedTest(name = "under {0}")

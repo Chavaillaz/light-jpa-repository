@@ -11,6 +11,7 @@ import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.coff
 import static com.chavaillaz.jakarta.persistence.repository.example.Coffees.namesOf;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
+import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.assertj.core.api.Assertions.assertThatNoException;
 
 import jakarta.persistence.LockModeType;
@@ -195,6 +196,20 @@ class CoffeeRepositoryTest extends HibernateTest {
                 repository.refresh(coffee);
 
                 assertThat(coffee.getName()).as("the in memory change is discarded").isEqualTo(YIRGACHEFFE);
+            });
+        }
+
+        @Test
+        @DisplayName("refuses to refresh a detached entity")
+        void refusesToRefreshADetachedEntity() {
+            runInTransaction(entityManager -> {
+                CoffeeRepository repository = new CoffeeRepositoryJpa(entityManager);
+                CoffeeEntity detached = repository.getById(identifier);
+                entityManager.detach(detached);
+
+                assertThatIllegalArgumentException()
+                        .isThrownBy(() -> repository.refresh(detached))
+                        .withMessageContaining("unmanaged");
             });
         }
 

@@ -7,10 +7,11 @@ import static jakarta.persistence.LockModeType.PESSIMISTIC_WRITE;
 import static java.lang.Math.min;
 import static java.util.Objects.requireNonNull;
 import static org.hibernate.query.restriction.Restriction.unrestricted;
-import static org.hibernate.query.sqm.tree.SqmJoinType.LEFT;
+import static org.hibernate.query.sqm.tree.spi.SqmJoinType.LEFT;
 
 import jakarta.persistence.LockModeType;
 import jakarta.persistence.OptimisticLockException;
+import jakarta.persistence.PessimisticLockScope;
 import jakarta.persistence.Tuple;
 import jakarta.persistence.criteria.AbstractQuery;
 import jakarta.persistence.criteria.CommonAbstractCriteria;
@@ -38,12 +39,12 @@ import org.hibernate.query.criteria.HibernateCriteriaBuilder;
 import org.hibernate.query.criteria.JpaCriteriaQuery;
 import org.hibernate.query.restriction.Restriction;
 import org.hibernate.query.specification.SelectionSpecification;
-import org.hibernate.query.sqm.tree.SqmCopyContext;
-import org.hibernate.query.sqm.tree.from.SqmAttributeJoin;
-import org.hibernate.query.sqm.tree.from.SqmFrom;
-import org.hibernate.query.sqm.tree.from.SqmJoin;
-import org.hibernate.query.sqm.tree.from.SqmRoot;
-import org.hibernate.query.sqm.tree.select.SqmSelectStatement;
+import org.hibernate.query.sqm.tree.spi.SqmCopyContext;
+import org.hibernate.query.sqm.tree.spi.from.SqmAttributeJoin;
+import org.hibernate.query.sqm.tree.spi.from.SqmFrom;
+import org.hibernate.query.sqm.tree.spi.from.SqmJoin;
+import org.hibernate.query.sqm.tree.spi.from.SqmRoot;
+import org.hibernate.query.sqm.tree.spi.select.SqmSelectStatement;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -231,7 +232,8 @@ public class EntityQueries<E> {
         return SelectionSpecification.create(entityType)
                 // A restriction moved into the semi join must not join the root a second time
                 .restrict(restriction == null || semiJoined ? unrestricted() : restriction)
-                .augment((criteriaBuilder, query, root) -> {
+                .augment((criteriaBuilder, query, selected) -> {
+                    Root<E> root = exactly(selected);
                     if (semiJoined) {
                         restrict(criteriaBuilder, query, semiJoin(criteriaBuilder, query, root, restriction, criteria));
                     } else if (criteria != null) {
@@ -240,6 +242,20 @@ public class EntityQueries<E> {
                     query.orderBy(ordering.buildOrders(context, root, sort));
                 })
                 .createQuery(sessionOf(context));
+    }
+
+    /**
+     * Gets the root of a specification as the one of the entity it was created for, as it is for every query of this
+     * class. Hibernate types it as the root of a possible subtype, which only a specification created from a query may
+     * select.
+     *
+     * @param <T>  The type of the entity
+     * @param root The root an augmentation is given
+     * @return The same root
+     */
+    @SuppressWarnings("unchecked")
+    private static <T> Root<T> exactly(Root<? extends T> root) {
+        return (Root<T>) root;
     }
 
     /**
@@ -540,7 +556,7 @@ public class EntityQueries<E> {
                 .restrict(restriction == null ? unrestricted() : restriction)
                 .augment((criteriaBuilder, query, root) -> query.orderBy(
                         relatedOrdering
-                                .getIdPaths(context.entityManager(), root)
+                                .getIdPaths(context.entityManager(), exactly(root))
                                 .map(criteriaBuilder::asc)
                                 .toList()))
                 .createQuery(sessionOf(context))
@@ -635,8 +651,8 @@ public class EntityQueries<E> {
         }
 
         return context.entityManager()
-                .createQuery(delete)
-                .executeUpdate();
+                .createStatement(delete)
+                .execute();
     }
 
     /**
@@ -665,17 +681,21 @@ public class EntityQueries<E> {
      * waiting for its lock, is passed over for the next one, its row staying locked until the end of the transaction
      * all the same. A stricter isolation level may hide what changed in the other rows its criteria read.
      * <p>
-     * Concurrent claims select the same first row, so that each waits for the transaction holding it to end: when the
-     * processing takes long, mark the entity as taken and commit before it, or the workers run one after the other.
+     * Concurrent claims select the same first row, so that each waits for the transaction holding it to end, for as
+     * long as the lock timeout of the session allows: when the processing takes long, mark the entity as taken and
+     * commit before it, or the workers run one after the other. In a session skipping the locked rows, each takes the
+     * next free one instead on PostgreSQL. Other databases may lock every row they sort, or limit the rows before they
+     * skip any, so that a claim finds none while another transaction holds the first one.
      * <p>
      * Claim before reading the entities in the same transaction: one it already holds is returned in the state it was
      * read with, an {@link OptimisticLockException} being thrown if it is versioned and was changed since.
      * <p>
-     * Prefer ordering such a claim on attributes of the entity itself: a nested property is navigated with a left
-     * join, and PostgreSQL, among others, refuses to lock the nullable side of an outer join. The row is then locked
-     * by a second statement, as that of an entity spread over several tables, and the claim fails if it was deleted
-     * in between. A versioned entity changed in between is returned if it still matches, but writing it throws an
-     * {@link OptimisticLockException}.
+     * Prefer ordering such a claim on attributes of the entity itself, and filtering it on them or through a subquery.
+     * PostgreSQL, among others, refuses to lock the nullable side of an outer join, such as the one a nested property
+     * is ordered through, and Oracle the rows of a limited join: the row is then locked by a second statement, as that
+     * of an entity spread over several tables, or associated with one having a {@code @SQLRestriction}. The claim
+     * throws an {@link OptimisticLockException} if the row was deleted in between, and Hibernate refuses to skip the
+     * locked rows.
      *
      * @param context     The repository the query is written for
      * @param restriction The restriction to apply, or {@code null}
@@ -683,10 +703,12 @@ public class EntityQueries<E> {
      * @param sort        The requested ordering, {@link Sort#NONE} to apply the default ordering of the repository
      * @param lockMode    The lock to hold on the row until the end of the transaction,
      *                    {@link LockModeType#NONE} to take none
-     * @return The corresponding entity, or {@link Optional#empty()} if none matches
+     * @return The corresponding entity, or {@link Optional#empty()} if none matches, or none a session skipping the
+     * locked rows finds free
      * @throws IllegalArgumentException if the ordering refers to an unknown property or to a collection
      * @throws IllegalStateException    if the transaction keeps selecting an entity that no longer matches once
-     *                                  locked, its isolation level hiding what another one changed
+     *                                  locked, its isolation level hiding what another one changed, or if the session
+     *                                  skips the locked rows where Hibernate locks the row with a second statement
      */
     public Optional<E> first(RepositoryContext<E> context, @Nullable Restriction<? super E> restriction, @Nullable Criteria<E> criteria, Sort sort, LockModeType lockMode) {
         // An entity passed over keeps its version, only raised once the entity is known to match
@@ -715,8 +737,9 @@ public class EntityQueries<E> {
             }
             if (stillMatches(context, restriction, limitable, sort, rowLock, entity)) {
                 if (lockMode != rowLock) {
-                    // Given a timeout, the one of a session skipping the locked rows being refused here
-                    context.entityManager().lock(entity, lockMode, Timeouts.WAIT_FOREVER);
+                    // Both given, since a session having a lock timeout would lock the collections of the entity as
+                    // well, and one skipping the locked rows be refused here
+                    context.entityManager().lock(entity, lockMode, Timeouts.WAIT_FOREVER, PessimisticLockScope.NORMAL);
                 }
                 loadFetched(context, criteria, limitable, List.of(entity));
                 return first;
@@ -755,8 +778,8 @@ public class EntityQueries<E> {
      * Checks that an entity still matches once locked, by selecting it again with the query that found it.
      * <p>
      * Another transaction may have changed it while this one was waiting for the lock. When the query joins the
-     * association of a nested ordering, the other tables of a joined hierarchy or a secondary table, Hibernate locks
-     * the row with a second statement on most databases, which reads its new state and matches it against nothing.
+     * association of a nested ordering, the other tables of a joined hierarchy or a secondary table, Hibernate may lock
+     * the row with a second statement, as on PostgreSQL, which reads its new state and matches it against nothing.
      * When a single statement does both, the database matches the row again, but not the ones its criteria read in a
      * subquery.
      *

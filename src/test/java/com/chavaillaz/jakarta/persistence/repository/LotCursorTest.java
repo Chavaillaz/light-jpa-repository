@@ -95,7 +95,7 @@ class LotCursorTest extends HibernateTest {
      * seven a {@code Float} holds, and reads back as 1234567.9.
      */
     private void addCents() {
-        runInTransaction(entityManager -> entityManager.createNativeQuery("update lot set price = price + 0.89").executeUpdate());
+        runInTransaction(entityManager -> entityManager.createNativeStatement("update lot set price = price + 0.89").execute());
     }
 
     @ParameterizedTest(name = "ordered by {0}")
@@ -197,7 +197,7 @@ class LotCursorTest extends HibernateTest {
         AtomicInteger sent = new AtomicInteger();
         UnaryOperator<String> inspector = sql -> {
             if (sent.incrementAndGet() == statement) {
-                runInTransaction(entityManager -> entityManager.createQuery(change).executeUpdate());
+                runInTransaction(entityManager -> entityManager.createStatement(change).execute());
             }
             return sql;
         };
@@ -297,7 +297,7 @@ class LotCursorTest extends HibernateTest {
     @DisplayName("walks a datetime column, whose fractions of a second SQL Server compares to more digits than it returns")
     @EnabledIfSystemProperty(named = "database", matches = "sqlserver")
     void walksOnADatetime() {
-        runInTransaction(entityManager -> entityManager.createNativeQuery("alter table lot alter column shippedAt datetime not null").executeUpdate());
+        runInTransaction(entityManager -> entityManager.createNativeStatement("alter table lot alter column shippedAt datetime not null").execute());
         persist(Stream.of(3, 3, 7, 7, 7, 10, 13)
                 .map(milliseconds -> {
                     LotEntity lot = lot("Finca", 1);
@@ -318,13 +318,13 @@ class LotCursorTest extends HibernateTest {
      */
     private void inTheOrderOf(String language, Consumer<EntityManager> action) {
         runInTransaction(entityManager -> {
-            Object initial = entityManager.createNativeQuery("select sys_context('USERENV', 'NLS_SORT') from dual").getSingleResult();
-            entityManager.createNativeQuery("alter session set nls_sort = " + language).executeUpdate();
+            String initial = entityManager.createNativeQuery("select sys_context('USERENV', 'NLS_SORT') from dual", String.class).getSingleResult();
+            entityManager.createNativeStatement("alter session set nls_sort = " + language).execute();
             try {
                 action.accept(entityManager);
             } finally {
                 // The connection goes back to its pool with whatever it is left with
-                entityManager.createNativeQuery("alter session set nls_sort = " + initial).executeUpdate();
+                entityManager.createNativeStatement("alter session set nls_sort = " + initial).execute();
             }
         });
     }

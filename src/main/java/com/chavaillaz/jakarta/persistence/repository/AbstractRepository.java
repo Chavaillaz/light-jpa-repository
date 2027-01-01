@@ -26,9 +26,8 @@ import java.util.Optional;
 import java.util.function.Function;
 import java.util.stream.Stream;
 
-import org.hibernate.BatchSize;
+import org.hibernate.FindMultipleOption;
 import org.hibernate.Session;
-import org.hibernate.SessionCheckMode;
 import org.hibernate.engine.spi.EntityKey;
 import org.hibernate.engine.spi.PersistenceContext;
 import org.hibernate.engine.spi.SessionFactoryImplementor;
@@ -227,7 +226,7 @@ public abstract class AbstractRepository<E extends Identifiable<I>, I> implement
             // An identifier class spreads the identifier over several attributes, which no single predicate compares:
             // Hibernate compares them as a tuple instead, by the same chunks, rather than one query per identifier, and
             // takes the entities the persistence context holds as they are
-            return session.findMultiple(entityType, distinctIds, new BatchSize(batchSize), SessionCheckMode.ENABLED).stream()
+            return session.findMultiple(entityType, distinctIds, new FindMultipleOption.BatchSize(batchSize)).stream()
                     .filter(Objects::nonNull)
                     .toList();
         }
@@ -716,27 +715,33 @@ public abstract class AbstractRepository<E extends Identifiable<I>, I> implement
      * waiting for its lock, is passed over for the next one, its row staying locked until the end of the transaction
      * all the same. A stricter isolation level may hide what changed in the other rows its criteria read.
      * <p>
-     * Concurrent claims select the same first row, so that each waits for the transaction holding it to end: when the
-     * processing takes long, mark the entity as taken and commit before it, or the workers run one after the other.
+     * Concurrent claims select the same first row, so that each waits for the transaction holding it to end, for as
+     * long as the lock timeout of the session allows: when the processing takes long, mark the entity as taken and
+     * commit before it, or the workers run one after the other. In a session skipping the locked rows, each takes the
+     * next free one instead on PostgreSQL. Other databases may lock every row they sort, or limit the rows before they
+     * skip any, so that a claim finds none while another transaction holds the first one.
      * <p>
      * Claim before reading the entities in the same transaction: one it already holds is returned in the state it was
      * read with, an {@link OptimisticLockException} being thrown if it is versioned and was changed since.
      * <p>
-     * Prefer ordering such a claim on attributes of the entity itself: a nested property is navigated with a left
-     * join, and PostgreSQL, among others, refuses to lock the nullable side of an outer join. The row is then locked
-     * by a second statement, as that of an entity spread over several tables, and the claim fails if it was deleted
-     * in between. A versioned entity changed in between is returned if it still matches, but writing it throws an
-     * {@link OptimisticLockException}.
+     * Prefer ordering such a claim on attributes of the entity itself, and filtering it on them or through a subquery.
+     * PostgreSQL, among others, refuses to lock the nullable side of an outer join, such as the one a nested property
+     * is ordered through, and Oracle the rows of a limited join: the row is then locked by a second statement, as that
+     * of an entity spread over several tables, or associated with one having a {@code @SQLRestriction}. The claim
+     * throws an {@link OptimisticLockException} if the row was deleted in between, and Hibernate refuses to skip the
+     * locked rows.
      *
      * @param restriction The restriction to apply, or {@code null}
      * @param criteria    The additional criteria to apply, or {@code null}
      * @param sort        The requested ordering, {@link Sort#NONE} to apply the default ordering of the repository
      * @param lockMode    The lock to hold on the row until the end of the transaction,
      *                    {@link LockModeType#NONE} to take none
-     * @return The corresponding entity, or {@link Optional#empty()} if none matches
+     * @return The corresponding entity, or {@link Optional#empty()} if none matches, or none a session skipping the
+     * locked rows finds free
      * @throws IllegalArgumentException if the ordering refers to an unknown property or to a collection
      * @throws IllegalStateException    if the transaction keeps selecting an entity that no longer matches once
-     *                                  locked, its isolation level hiding what another one changed
+     *                                  locked, its isolation level hiding what another one changed, or if the session
+     *                                  skips the locked rows where Hibernate locks the row with a second statement
      */
     protected Optional<E> first(@Nullable Restriction<? super E> restriction, @Nullable Criteria<E> criteria, Sort sort, LockModeType lockMode) {
         return queries().first(context(), restriction, criteria, sort, lockMode);
@@ -966,6 +971,10 @@ public abstract class AbstractRepository<E extends Identifiable<I>, I> implement
 
     @Override
     public void refresh(E entity) {
+        if (!entityManager.contains(entity)) {
+            // Refused here, as Hibernate throws another exception in a session factory it created by itself
+            throw new IllegalArgumentException("Cannot refresh an unmanaged entity in %s".formatted(getClass().getSimpleName()));
+        }
         entityManager.refresh(entity);
     }
 

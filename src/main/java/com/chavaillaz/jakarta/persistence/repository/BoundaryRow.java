@@ -1,6 +1,6 @@
 package com.chavaillaz.jakarta.persistence.repository;
 
-import static jakarta.persistence.FlushModeType.COMMIT;
+import static jakarta.persistence.QueryFlushMode.NO_FLUSH;
 import static java.util.stream.Collectors.toUnmodifiableSet;
 
 import jakarta.persistence.EntityManager;
@@ -134,7 +134,7 @@ final class BoundaryRow<E> {
                 .createQuery(query.where(isIdentified(criteriaBuilder, row)))
                 // Nothing is left to flush, the page having just been read, and a walk in a single transaction would
                 // look for changes in every entity it returned so far once more per page
-                .setFlushMode(COMMIT)
+                .setQueryFlushMode(NO_FLUSH)
                 .getResultList()
                 .stream()
                 .anyMatch(stored -> Cursors.isBoundary(position, () -> IntStream.range(0, keys.size())
@@ -228,7 +228,7 @@ final class BoundaryRow<E> {
         }
         return !"BINARY".equals(entityManager
                 .createNativeQuery("select sys_context('USERENV', 'NLS_SORT') from dual", String.class)
-                .setFlushMode(COMMIT)
+                .setQueryFlushMode(NO_FLUSH)
                 .getSingleResult());
     }
 

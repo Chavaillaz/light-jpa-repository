@@ -197,7 +197,7 @@ public interface Repository<E extends Identifiable<I>, I> {
      * {@link #findAll(Cursor)} instead of loading the whole result set at once.
      * <p>
      * A short-circuiting operation such as {@link Stream#limit(long)} only fetches the pages it needs. The stream
-     * keeps querying as it is pulled, like {@link jakarta.persistence.Query#getResultStream()}, so it must be
+     * keeps querying as it is pulled, like {@link jakarta.persistence.TypedQuery#getResultStream()}, so it must be
      * consumed within the transaction it was obtained from: collect it beforehand to return it from a
      * transactional method.
      * <p>

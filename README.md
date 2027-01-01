@@ -18,8 +18,8 @@ sibling [rsql-jpa-repository](https://github.com/chavaillaz/rsql-jpa-repository)
 ## Requirements
 
 - **Java 21** or later
-- **Jakarta Persistence 3.2**
-- **Hibernate ORM 7.4.15** or a later 7.x as the provider, such as the one Quarkus 3.40.2 or Spring Boot 4.1.3 brings
+- **Jakarta Persistence 4.0**
+- **Hibernate ORM 8.0.0.CR2** or a later 8.x as the provider, such as the one Quarkus 4.0.2 brings
 
 Hibernate is not interchangeable here: the library builds its queries with the `Restriction` and
 `SelectionSpecification` APIs and reads the Hibernate query tree to detect the joins that would duplicate an
@@ -447,10 +447,10 @@ loading everything at once:
 coffeeRepository.streamAll(Sort.parse("name"), 100).forEach(this::process);
 ```
 
-A short-circuiting operation such as `limit` or `findFirst` only fetches the pages it actually needs. The stream
-must be consumed within the very same transaction it was obtained from — like `Query#getResultStream()`, it keeps
-querying the persistence context as it is pulled from, so collect it eagerly (`toList()`) before returning it out of
-a transactional method.
+A short-circuiting operation such as `limit` or `findFirst` only fetches the pages it actually needs. The stream must
+be consumed within the very same transaction it was obtained from — like `TypedQuery#getResultStream()`, it keeps
+querying the persistence context as it is pulled from, so collect it eagerly (`toList()`) before returning it out of a
+transactional method.
 
 Order on keys that the changes you make along the way leave alone: an entity moved ahead of the walk is walked again,
 and a walk ordered on the date of a last modification, which its own changes update, may never end.
@@ -603,22 +603,31 @@ protected Optional<CoffeeEntity> claimStrongest(int strength) {
 }
 ```
 
-A lock lasts until the transaction ends, so claim the entity and change it in one `@Transactional` method of the caller:
-called without a transaction, the repository commits its own on return, and another worker claims the same row. Workers
-claiming at the same time select the same first row, so that each waits for the transaction holding it, whatever lock
-timeout the session asks for. When the processing takes long, mark the entity as taken and commit, then process it in
-another transaction, or the workers run one after the other.
+A lock lasts until the transaction ends, so claim the entity and change it in one `@Transactional` method of the
+caller: called without a transaction, the repository commits its own on return, and another worker claims the same
+row. Workers claiming at the same time select the same first row, so that each waits for the transaction holding it,
+for as long as the lock timeout of the session allows. When the processing takes long, mark the entity as taken and
+commit, then process it in another transaction, or the workers run one after the other.
 
-Under `READ COMMITTED`, what it returns still matches once locked: an entity that no longer does, another transaction
-having changed it while this one was waiting for its lock, is passed over for the next one, its row staying locked until
-the transaction ends. A stricter isolation level may hide what changed in the other rows the criteria read.
+On PostgreSQL, a session whose `jakarta.persistence.lock.timeout` is `-2` skips the locked rows, so that each worker
+takes the next free one instead of waiting. That is for an entity held in one table, associated with none having a
+`@SQLRestriction`, and ordered and filtered on its own attributes or filtered through a subquery: Hibernate ORM
+refuses to skip the rows it locks with a statement of their own (see below). Other databases may lock every row they
+sort, or limit the rows before they skip any, so that a worker finds none while another one holds the first. Keep
+such a session to its claims: `lock`, or `findById` with a lock mode, takes the row another transaction holds for a
+missing one there, and Hibernate ORM refuses it for some mappings.
+
+Under `READ COMMITTED`, what a claim returns still matches once locked: an entity that no longer does, another
+transaction having changed it while this one was waiting for its lock, is passed over for the next one, its row
+staying locked until the transaction ends. A stricter isolation level may hide what changed in the other rows the
+criteria read.
 
 Claim before reading the entities in the same transaction: one it already holds is returned in the state it was read
 with, an `OptimisticLockException` being thrown if it is versioned and was changed since. A claim that fails is to be
 made again in another transaction: under a stricter isolation level, most databases refuse to lock a row changed since
-the transaction started, and an entity spread over several tables, or ordered through an association, is locked by a
-statement of its own on most of them, which fails once its row was deleted. A versioned one that another transaction
-changed just before that statement is returned if it still matches, but writing it throws an `OptimisticLockException`.
+the transaction started, and on PostgreSQL and Oracle an entity spread over several tables, associated with one having
+a `@SQLRestriction`, or joined to another one by its ordering or its criteria, is locked by a statement of its own,
+which throws an `OptimisticLockException` once its row was deleted.
 
 ## Contributing
 

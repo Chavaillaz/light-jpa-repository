@@ -17,10 +17,7 @@ import java.util.stream.Stream;
 import lombok.SneakyThrows;
 import org.hibernate.Session;
 import org.hibernate.SessionFactory;
-import org.hibernate.boot.Metadata;
-import org.hibernate.boot.MetadataSources;
-import org.hibernate.boot.registry.StandardServiceRegistry;
-import org.hibernate.boot.registry.StandardServiceRegistryBuilder;
+import org.hibernate.cfg.Configuration;
 import org.hibernate.stat.Statistics;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -60,22 +57,14 @@ public abstract class HibernateTest {
     protected static void setupSessionFactory(Class<?>... types) {
         cleanAll();
 
-        StandardServiceRegistry registry = new StandardServiceRegistryBuilder()
-                .loadProperties("hibernate.properties")
-                .applySettings(TestDatabase.settings())
-                .build();
-
-        MetadataSources sources = new MetadataSources(registry);
-        Stream.of(types).forEach(sources::addAnnotatedClass);
-
-        Metadata metadata = sources.getMetadataBuilder().build();
-        sessionFactory = metadata.getSessionFactoryBuilder()
-                .applyStatementInspector(sql -> {
+        Configuration configuration = new Configuration()
+                .addAnnotatedClasses(types)
+                .setStatementInspector(sql -> {
                     statements.add(sql);
                     return sql;
-                })
-                .applyAutoFlushing(true)
-                .build();
+                });
+        TestDatabase.settings().forEach(configuration::setProperty);
+        sessionFactory = configuration.buildSessionFactory();
 
         log.debug("Session factory started for {}", Stream.of(types).map(Class::getSimpleName).toList());
     }
@@ -211,7 +200,7 @@ public abstract class HibernateTest {
         if (sessionFactory == null || sessionFactory.isClosed()) {
             return;
         }
-        sessionFactory.getSchemaManager().truncateMappedObjects();
+        sessionFactory.getSchemaManager().truncate();
     }
 
     protected <T, R extends Repository<E, ?>, E extends Identifiable<?>> T withRepository(Class<R> repositoryType, Function<R, T> action) {

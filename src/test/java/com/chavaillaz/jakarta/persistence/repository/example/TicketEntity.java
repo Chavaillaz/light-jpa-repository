@@ -19,7 +19,7 @@ import com.chavaillaz.jakarta.persistence.Identifiable;
 
 /**
  * A ticket waiting at the counter, the root of a hierarchy keeping each subtype in a table of its own: reading any
- * ticket joins those tables, whose rows most databases cannot lock in the statement joining them.
+ * ticket joins those tables, whose rows PostgreSQL and Oracle cannot lock in the statement joining them.
  */
 @Getter
 @Setter
