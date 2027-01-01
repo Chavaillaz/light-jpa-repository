@@ -105,7 +105,7 @@ The library's goal is to provide the following essential methods for your reposi
 - **`findAll`**: Retrieves the entities of the repository, with no, offset or cursor pagination.
 - **`getById`** and **`findById`**: Fetches an entity by its identifier.
 - **`count`**: Counts the entities of the repository.
-- **`lock`**: Applies a pessimistic lock to an entity, re-attaching and refreshing it first if needed.
+- **`lock`**: Applies a pessimistic lock to an entity, returning the managed copy of it, refreshed.
 - **`refresh`**: Reloads the state of a managed entity from the database, discarding local changes.
 - **`getReference`**: Retrieves a reference to an entity, with its state lazily fetched.
 - **`save`**: Persists a new entity or merges an existing one.
@@ -562,13 +562,13 @@ the commit, would find them detached and fail the same way.
 
 ## Locking
 
-`lock` re-attaches a detached entity and refreshes its state under a pessimistic write lock, so that any concurrent
-change is taken into account. Pass a `LockModeType` to hold another one:
+`lock` refreshes an entity under a pessimistic write lock, so that any concurrent change is taken into account, and
+returns it. Given a detached entity, it locks, refreshes and returns the managed copy of it, and leaves the given
+instance as it is: go on with the returned one. Pass a `LockModeType` to hold another lock:
 
 ```java
-CoffeeEntity coffee = coffeeRepository.getById(id);
-coffeeRepository.lock(coffee);
-coffeeRepository.lock(coffee, LockModeType.PESSIMISTIC_READ);
+CoffeeEntity locked = coffeeRepository.lock(coffee);
+CoffeeEntity shared = coffeeRepository.lock(coffee, LockModeType.PESSIMISTIC_READ);
 ```
 
 A row can also be locked as it is read, which is what a read-modify-write needs:

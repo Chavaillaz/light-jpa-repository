@@ -250,30 +250,33 @@ public interface Repository<E extends Identifiable<I>, I> {
      * Configures a pessimistic lock on an entity, its state being first refreshed from the database
      * so that any concurrent change is taken into account. Any local change is therefore discarded.
      * <p>
-     * A detached entity is re-attached beforehand, the lock then applying to the managed copy.
+     * Given a detached entity, the managed copy of it is locked and refreshed, and the given instance left as it is: go
+     * on with the returned one.
      *
      * @param entity The entity to lock
+     * @return The managed entity holding the lock, the given one unless it is detached
      * @throws IllegalArgumentException if the entity is transient, having no identifier yet
      * @throws NoSuchElementException   if the entity is detached and no entity with its identifier exists
      */
-    default void lock(E entity) {
-        lock(entity, LockModeType.PESSIMISTIC_WRITE);
+    default E lock(E entity) {
+        return lock(entity, LockModeType.PESSIMISTIC_WRITE);
     }
 
     /**
      * Configures the requested lock on an entity, its state being first refreshed from the database so that any
      * concurrent change is taken into account. Any local change is therefore discarded.
      * <p>
-     * A detached entity is re-attached beforehand, the lock then applying to the managed copy. Unlike
-     * {@link #findById(Object, LockModeType)}, the state is always refreshed, so a managed entity cannot be locked
-     * on a stale copy.
+     * Given a detached entity, the managed copy of it is locked and refreshed, and the given instance left as it is: go
+     * on with the returned one. Unlike {@link #findById(Object, LockModeType)}, the state is always refreshed, so a
+     * managed entity cannot be locked on a stale copy.
      *
      * @param entity   The entity to lock
      * @param lockMode The lock to hold on the row until the end of the transaction
+     * @return The managed entity holding the lock, the given one unless it is detached
      * @throws IllegalArgumentException if the entity is transient, having no identifier yet
      * @throws NoSuchElementException   if the entity is detached and no entity with its identifier exists
      */
-    void lock(E entity, LockModeType lockMode);
+    E lock(E entity, LockModeType lockMode);
 
     /**
      * Refreshes the state of an entity from the database, overwriting any local changes.

@@ -103,7 +103,7 @@ class CoffeeLockTest extends HibernateTest {
             // Committed by another transaction once this one read the row, so the managed copy no longer holds it
             runInTransaction(other -> new CoffeeRepositoryJpa(other).getById(id).setPrice(new BigDecimal("999.00")));
 
-            repository.lock(coffee, PESSIMISTIC_READ);
+            assertThat(repository.lock(coffee, PESSIMISTIC_READ)).isSameAs(coffee);
 
             assertThat(entityManager.getLockMode(coffee)).isEqualTo(PESSIMISTIC_READ);
             assertThat(coffee.getPrice())
@@ -117,12 +117,10 @@ class CoffeeLockTest extends HibernateTest {
     void locksWithAWriteByDefault() {
         CoffeeEntity detached = withRepository(repository -> repository.findAll().getFirst());
 
-        LockModeType lock = inTransaction(entityManager -> {
-            new CoffeeRepositoryJpa(entityManager).lock(detached);
-            return entityManager.getLockMode(entityManager.find(CoffeeEntity.class, detached.getId()));
-        });
+        LockModeType lock = inTransaction(entityManager ->
+                entityManager.getLockMode(new CoffeeRepositoryJpa(entityManager).lock(detached)));
 
-        assertThat(lock).as("the managed copy the detached entity is re-attached to holds the lock").isEqualTo(PESSIMISTIC_WRITE);
+        assertThat(lock).as("the managed copy of the detached entity holds the lock").isEqualTo(PESSIMISTIC_WRITE);
     }
 
     @Test
@@ -131,10 +129,7 @@ class CoffeeLockTest extends HibernateTest {
         CoffeeEntity transientCoffee = coffee("Unsaved", "Nowhere", Roast.LIGHT, "1.00", 1);
 
         assertThatExceptionOfType(IllegalArgumentException.class)
-                .isThrownBy(() -> withRepository(repository -> {
-                    repository.lock(transientCoffee, PESSIMISTIC_READ);
-                    return null;
-                }))
+                .isThrownBy(() -> withRepository(repository -> repository.lock(transientCoffee, PESSIMISTIC_READ)))
                 .withMessageContaining("transient");
     }
 
