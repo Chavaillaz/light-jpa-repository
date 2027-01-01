@@ -10,6 +10,7 @@ import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.criteria.CriteriaBuilder;
+import jakarta.persistence.criteria.Join;
 import jakarta.persistence.criteria.Root;
 
 import org.junit.jupiter.api.AfterEach;
@@ -59,6 +60,15 @@ class AttributePathsTest extends HibernateTest {
     void resolvesAPath() {
         assertThat(EntityOrdering.nameOf(AttributePaths.path(root, "name"))).isEqualTo("name");
         assertThat(EntityOrdering.nameOf(AttributePaths.path(root, "roaster.country"))).isEqualTo("roaster.country");
+    }
+
+    @Test
+    @DisplayName("resolves a path behind an entity joined on its own, which no attribute of the root leads to")
+    void resolvesAPathBehindAnEntityJoin() {
+        Join<CoffeeEntity, TastingNoteEntity> notes = root.join(TastingNoteEntity.class);
+
+        assertThat(AttributePaths.path(notes, "coffee.roaster").getJavaType()).isEqualTo(RoasterEntity.class);
+        assertThat(AttributePaths.path(notes, "coffee.roaster.name").getJavaType()).isEqualTo(String.class);
     }
 
     @Test
