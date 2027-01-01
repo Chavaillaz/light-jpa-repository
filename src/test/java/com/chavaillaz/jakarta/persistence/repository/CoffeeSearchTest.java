@@ -144,6 +144,19 @@ class CoffeeSearchTest extends HibernateTest {
             assertThat(result.totalPages()).isEqualTo(2);
         }
 
+        @ParameterizedTest(name = "page {1} of size {2}, over the coffees stronger than {0}")
+        @CsvSource({"0,0,10,7,1", "0,2,3,7,1", "99,0,3,0,1", "0,0,3,7,2", "0,0,7,7,2", "0,1,7,7,2"})
+        @DisplayName("only counts when the page does not tell the total, being full, or empty past the first one")
+        void countsWhenNeeded(int strength, int page, int size, long totalItems, int statements) {
+            recordStatements();
+
+            PaginationResult<CoffeeEntity> result =
+                    withRepository(repository -> repository.findStrongerThan(strength, Pageable.of(page, size)));
+
+            assertThat(result.totalItems()).isEqualTo(totalItems);
+            assertThat(statements()).hasSize(statements);
+        }
+
     }
 
     @Nested
@@ -213,7 +226,7 @@ class CoffeeSearchTest extends HibernateTest {
             persist(coffee("Antigua", "Guatemala", Roast.MEDIUM, "20.00", 5));
 
             PaginationResult<CoffeeEntity> page =
-                    withRepository(repository -> repository.findAll(0, 100, Sort.parse("roaster")));
+                    withRepository(repository -> repository.findAll(0, 8, Sort.parse("roaster")));
 
             assertThat(page.totalItems()).isEqualTo(page.items().size());
             assertThat(page.totalItems()).isEqualTo(8);
