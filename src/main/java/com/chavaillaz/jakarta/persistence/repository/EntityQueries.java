@@ -24,14 +24,10 @@ import jakarta.persistence.criteria.Root;
 import jakarta.persistence.criteria.Subquery;
 import java.util.List;
 import java.util.Optional;
-import java.util.Set;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
-import org.hibernate.Hibernate;
-import org.hibernate.LockMode;
 import org.hibernate.Timeouts;
-import org.hibernate.engine.spi.EntityEntry;
 import org.hibernate.engine.spi.PersistenceContext;
 import org.hibernate.engine.spi.SessionImplementor;
 import org.hibernate.query.SelectionQuery;
@@ -718,7 +714,6 @@ public class EntityQueries<E> {
         Criteria<E> limitable = limitable(context, criteria);
         E passedOver = null;
         while (true) {
-            Set<?> held = pessimistic ? sessionOf(context).getStatistics().getEntityKeys() : Set.of();
             // Listed rather than streamed, a result stream having to be closed by the caller
             Optional<E> first = createQuery(context, restriction, limitable, sort)
                     .setLockMode(rowLock)
@@ -732,9 +727,6 @@ public class EntityQueries<E> {
             }
 
             E entity = first.get();
-            if (entity != passedOver) {
-                lockHeld(context, held, entity, rowLock);
-            }
             if (stillMatches(context, restriction, limitable, sort, rowLock, entity)) {
                 if (lockMode != rowLock) {
                     // Both given, since a session having a lock timeout would lock the collections of the entity as
@@ -749,28 +741,6 @@ public class EntityQueries<E> {
                 throw new IllegalStateException("The transaction keeps selecting an entity that no longer matches once locked, its isolation level hiding what another one changed: claim it under READ COMMITTED");
             }
             passedOver = entity;
-        }
-    }
-
-    /**
-     * Locks an entity the session already held when a query selected it, unless it took a stronger lock on it before.
-     * <p>
-     * Hibernate notes the lock of the query on it all the same, but when that takes a second statement, only sends it
-     * for the entities the query has just loaded.
-     *
-     * @param context  The repository the query was written for
-     * @param held     The keys of the entities the session held before the query
-     * @param entity   The selected entity
-     * @param lockMode The lock to hold on the row of the entity
-     */
-    private void lockHeld(RepositoryContext<E> context, Set<?> held, E entity, LockModeType lockMode) {
-        EntityEntry entry = sessionOf(context)
-                .getPersistenceContext()
-                .getEntry(Hibernate.unproxy(entity));
-        if (held.contains(entry.getEntityKey()) && entry.getLockMode() == LockMode.fromJpaLockMode(lockMode)) {
-            entry.setLockMode(LockMode.READ);
-            // Waits for the lock as the query does, whatever the session asks for
-            context.entityManager().lock(entity, lockMode, Timeouts.WAIT_FOREVER);
         }
     }
 
