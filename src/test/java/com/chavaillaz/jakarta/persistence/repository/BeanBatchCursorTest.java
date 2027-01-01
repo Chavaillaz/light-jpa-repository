@@ -1,6 +1,7 @@
 package com.chavaillaz.jakarta.persistence.repository;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hibernate.query.restriction.Restriction.greaterThan;
 
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -13,6 +14,7 @@ import org.junit.jupiter.api.Test;
 
 import com.chavaillaz.jakarta.persistence.repository.example.BeanBatchEntity;
 import com.chavaillaz.jakarta.persistence.repository.example.BeanBatchEntity.BatchId;
+import com.chavaillaz.jakarta.persistence.repository.example.BeanBatchEntity_;
 import com.chavaillaz.jakarta.persistence.repository.example.BeanBatchRepositoryJpa;
 
 /**
@@ -81,6 +83,16 @@ class BeanBatchCursorTest extends HibernateTest {
         assertThat(idsOf(second)).containsExactly(new BatchId("KLD", 2), new BatchId("MKB", 2));
         assertThat(second.hasNext()).isFalse();
         assertThat(second.hasPrevious()).isTrue();
+    }
+
+    @Test
+    @DisplayName("restricts the walk on a date, which is no Comparable of its own class")
+    void restrictsOnADate() {
+        CursorResult<BeanBatchEntity> recent = withRepository(BeanBatchRepositoryJpa.class, repository ->
+                repository.scroll(greaterThan(BeanBatchEntity_.roastedOn, LocalDate.of(2024, 1, 1)), Cursor.first(1, Sort.NONE)));
+
+        assertThat(idsOf(recent)).containsExactly(new BatchId("KLD", 2));
+        assertThat(recent.hasNext()).isTrue();
     }
 
     @Test

@@ -7,7 +7,6 @@ import static java.lang.Math.max;
 import static java.lang.Math.min;
 
 import jakarta.persistence.EntityManager;
-import jakarta.persistence.FindOption;
 import jakarta.persistence.LockModeType;
 import jakarta.persistence.OptimisticLockException;
 import jakarta.persistence.PersistenceUnitUtil;
@@ -223,9 +222,12 @@ public abstract class AbstractRepository<E extends Identifiable<I>, I> implement
 
         Optional<String> idAttribute = singleIdAttributeName();
         if (idAttribute.isEmpty()) {
+            // The shared entity manager of Spring is a session already, and unwraps nothing outside a transaction
+            Session session = entityManager instanceof Session given ? given : EntityQueries.sessionOf(context);
             // An identifier class spreads the identifier over several attributes, which no single predicate compares:
-            // Hibernate compares them as a tuple instead, by the same chunks, rather than one query per identifier
-            return findMultiple(distinctIds, batchSize).stream()
+            // Hibernate compares them as a tuple instead, by the same chunks, rather than one query per identifier, and
+            // takes the entities the persistence context holds as they are
+            return session.findMultiple(entityType, distinctIds, new BatchSize(batchSize), SessionCheckMode.ENABLED).stream()
                     .filter(Objects::nonNull)
                     .toList();
         }
@@ -235,33 +237,6 @@ public abstract class AbstractRepository<E extends Identifiable<I>, I> implement
             entities.addAll(findAllByIdChunk(distinctIds.subList(start, min(start + batchSize, distinctIds.size())), idAttribute.get()));
         }
         return List.copyOf(entities);
-    }
-
-    /**
-     * Looks up the given identifiers by chunks, taking the entities the persistence context holds as they are, without
-     * querying them again.
-     * <p>
-     * Hibernate only has an option for it since its version 7.2: the versions before are asked through the API that 7.2
-     * deprecated for removal.
-     *
-     * @param ids       The identifiers to look up
-     * @param batchSize The number of identifiers per query
-     * @return The entity of each identifier, {@code null} when none has it
-     */
-    @SuppressWarnings("removal")
-    private List<@Nullable E> findMultiple(List<I> ids, int batchSize) {
-        // The shared entity manager of Spring is a session already, and unwraps nothing outside a transaction
-        Session session = entityManager instanceof Session given ? given : EntityQueries.sessionOf(context);
-        FindOption sessionCheck;
-        try {
-            sessionCheck = SessionCheckMode.ENABLED;
-        } catch (NoClassDefFoundError e) {
-            return session.byMultipleIds(entityType)
-                    .withBatchSize(batchSize)
-                    .enableSessionCheck(true)
-                    .multiLoad(ids);
-        }
-        return session.findMultiple(entityType, ids, new BatchSize(batchSize), sessionCheck);
     }
 
     private List<E> findAllByIdChunk(List<I> ids, String idAttribute) {
