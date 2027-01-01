@@ -320,7 +320,9 @@ roaster, `root.join("roaster", LEFT).get("name")` keeps them.
 
 ## Pagination
 
-Two pagination styles are available, sharing the very same `Sort`.
+Two pagination styles are available, sharing the very same `Sort`. A size above 1,000 is lowered to it, and a cursor
+given none returns 50. An unknown property, a malformed token or one issued for another ordering raises an
+`IllegalArgumentException`, which an endpoint typically answers with a `400 Bad Request`.
 
 ### Offset pagination
 
