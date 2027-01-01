@@ -5,14 +5,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import jakarta.persistence.EntityManager;
 import java.lang.reflect.Proxy;
-import java.net.URL;
-import java.net.URLClassLoader;
-import java.util.Collection;
 import java.util.List;
 import java.util.stream.IntStream;
-import java.util.stream.Stream;
 
-import lombok.SneakyThrows;
 import org.hibernate.Session;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -121,27 +116,16 @@ class HarvestLookupTest extends HibernateTest {
     }
 
     @Test
-    @DisplayName("takes the entities the persistence context holds as they are on Hibernate 7.0 and 7.1 too, which have no option for it")
-    void reusesTheManagedEntitiesOnOlderHibernate() {
+    @DisplayName("leaves out an entity scheduled for removal, which the persistence context still holds")
+    void leavesOutARemovedEntity() {
         runInTransaction(entityManager -> {
             HarvestEntity managed = entityManager.find(HarvestEntity.class, id(2020));
             entityManager.remove(entityManager.find(HarvestEntity.class, id(2021)));
             recordStatements();
 
-            assertThat(findAllByIdOnOlderHibernate(entityManager, List.of(id(2020), id(2021)))).containsExactly(managed);
-            assertThat(statements()).as("the persistence context holds both, one scheduled for removal").isEmpty();
-            assertThat(idsOf(findAllByIdOnOlderHibernate(entityManager, List.of(id(2019), id(2022))))).containsExactly(id(2022));
+            assertThat(new HarvestRepositoryJpa(entityManager).findAllById(List.of(id(2020), id(2021)))).containsExactly(managed);
+            assertThat(statements()).as("the persistence context holds both").isEmpty();
         });
-    }
-
-    @SneakyThrows
-    @SuppressWarnings("unchecked")
-    private static List<HarvestEntity> findAllByIdOnOlderHibernate(EntityManager entityManager, List<HarvestId> ids) {
-        try (OlderHibernateClassLoader classLoader = new OlderHibernateClassLoader()) {
-            Class<?> repositoryType = classLoader.loadClass(HarvestRepositoryJpa.class.getName());
-            Object repository = repositoryType.getConstructor(EntityManager.class).newInstance(entityManager);
-            return (List<HarvestEntity>) repositoryType.getMethod("findAllById", Collection.class).invoke(repository, ids);
-        }
     }
 
     @Test
@@ -174,34 +158,6 @@ class HarvestLookupTest extends HibernateTest {
         @Override
         protected int idBatchSize() {
             return 2;
-        }
-
-    }
-
-    /**
-     * Defines the repositories anew without the option Hibernate 7.2 brought, the tests running on a later version,
-     * and leaves every other class to its parent, the mapped entity included.
-     */
-    private static final class OlderHibernateClassLoader extends URLClassLoader {
-
-        private static final String REPOSITORIES = AbstractRepository.class.getPackageName() + ".";
-
-        private OlderHibernateClassLoader() {
-            super(Stream.of(AbstractRepository.class, HarvestLookupTest.class)
-                    .map(type -> type.getProtectionDomain().getCodeSource().getLocation())
-                    .toArray(URL[]::new), HarvestLookupTest.class.getClassLoader());
-        }
-
-        @Override
-        protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
-            if (name.equals("org.hibernate.SessionCheckMode")) {
-                throw new ClassNotFoundException(name);
-            }
-            if (!name.startsWith(REPOSITORIES) || name.startsWith(HarvestEntity.class.getName())) {
-                return super.loadClass(name, resolve);
-            }
-            Class<?> loaded = findLoadedClass(name);
-            return loaded == null ? findClass(name) : loaded;
         }
 
     }

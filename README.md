@@ -19,7 +19,7 @@ sibling [rsql-jpa-repository](https://github.com/chavaillaz/rsql-jpa-repository)
 
 - **Java 21** or later
 - **Jakarta Persistence 3.2**
-- **Hibernate ORM 7.x** as the provider
+- **Hibernate ORM 7.4.15** or a later 7.x as the provider, such as the one Quarkus 3.40.2 or Spring Boot 4.1.3 brings
 
 Hibernate is not interchangeable here: the library builds its queries with the `Restriction` and
 `SelectionSpecification` APIs and reads the Hibernate query tree to detect the joins that would duplicate an
