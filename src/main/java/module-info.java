@@ -9,7 +9,8 @@
  * Hibernate declares no module name: it is required by the one its jar names, {@code org.hibernate.orm.core}, and
  * transitively, the API exposing its sessions and restrictions. The warnings of javac against requiring such an
  * automatic module, and against requiring one transitively, are suppressed: Hibernate offers no other module to
- * require. The application brings Hibernate along.
+ * require. The application brings Hibernate along. Outside a container it also brings the CDI API, and with it the
+ * Jakarta Interceptors: the module of Jakarta Transactions requires both.
  */
 @SuppressWarnings({"requires-automatic", "requires-transitive-automatic"})
 module com.chavaillaz.jakarta.persistence {

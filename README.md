@@ -71,6 +71,10 @@ factories rely on the JPA static metamodel, so also add the `hibernate-processor
 </plugin>
 ```
 
+An application on the module path requires `com.chavaillaz.jakarta.persistence` and, outside a container, also has to
+bring `jakarta.cdi:jakarta.cdi-api`: it does not start without this API and the Jakarta Interceptors coming with it,
+which the module of Jakarta Transactions requires.
+
 ### Snapshots
 
 Every push to `master` passing the code quality checks publishes its snapshot, under the version of its POM, to
