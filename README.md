@@ -540,8 +540,9 @@ Being a bulk deletion, it is performed by the database and therefore does **not*
 `orphanRemoval`, does not run the `@PreRemove` callbacks and leaves the already loaded entities in the persistence
 context. Use `deleteAll(entities)` or `deleteAllById(ids)` when any of that matters — both load the entities first
 and delete them one by one, exactly as `delete` does. A bulk deletion also has no `from` clause to join, so
-restrict on the attributes of the entity itself, or use a subquery. It loads nothing, so that a criteria fetching
-anything is refused.
+restrict on the attributes of the entity itself, or use a subquery. To restrict on the attributes of a subtype, delete
+with the repository of that subtype: Hibernate ORM can fail on a criteria treating the entity as one, or find fewer
+entities than a search. It loads nothing, so that a criteria fetching anything is refused.
 
 **Never restrict a bulk deletion by a collection held in a table of its own**, be it an element collection or an
 association with a join table. Hibernate ORM empties these tables for the matching entities first, and then finds none
