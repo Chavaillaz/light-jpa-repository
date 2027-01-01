@@ -741,6 +741,9 @@ public abstract class AbstractRepository<E extends Identifiable<I>, I> implement
      * waiting for its lock, is passed over for the next one, its row staying locked until the end of the transaction
      * all the same. A stricter isolation level may hide what changed in the other rows its criteria read.
      * <p>
+     * Concurrent claims select the same first row, so that each waits for the transaction holding it to end: when the
+     * processing takes long, mark the entity as taken and commit before it, or the workers run one after the other.
+     * <p>
      * Claim before reading the entities in the same transaction: one it already holds is returned in the state it was
      * read with, an {@link OptimisticLockException} being thrown if it is versioned and was changed since.
      * <p>
