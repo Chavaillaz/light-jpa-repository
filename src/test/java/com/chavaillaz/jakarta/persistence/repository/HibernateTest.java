@@ -6,6 +6,8 @@ import static org.slf4j.LoggerFactory.getLogger;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityTransaction;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
@@ -167,6 +169,29 @@ public abstract class HibernateTest {
         } finally {
             entityManager.close();
         }
+    }
+
+    /**
+     * Gets the entity manager a container injects, such as the transaction scoped one of WildFly or the client proxy
+     * of a CDI producer: a proxy implementing nothing but the JPA interface, delegating every call, {@code unwrap}
+     * included, to the given entity manager. Like the client proxy of Weld, it returns itself wherever that entity
+     * manager does.
+     *
+     * @param entityManager The entity manager of the transaction
+     * @return The corresponding proxy
+     */
+    protected static EntityManager containerProxy(EntityManager entityManager) {
+        return (EntityManager) Proxy.newProxyInstance(
+                EntityManager.class.getClassLoader(),
+                new Class<?>[]{EntityManager.class},
+                (proxy, method, arguments) -> {
+                    try {
+                        Object result = method.invoke(entityManager, arguments);
+                        return result == entityManager ? proxy : result;
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
     }
 
     /**

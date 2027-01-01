@@ -27,13 +27,10 @@ import static org.hibernate.query.restriction.Restriction.equal;
 import static org.hibernate.query.restriction.Restriction.unrestricted;
 import static org.junit.jupiter.api.Named.named;
 
-import jakarta.persistence.EntityManager;
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.Join;
 import jakarta.persistence.criteria.Order;
 import jakarta.persistence.criteria.Root;
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Proxy;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -85,25 +82,9 @@ class EntityQueriesTest extends HibernateTest {
                 action.apply(EntityQueries.of(CoffeeEntity.class), new TestContext<>(entityManager, BY_NAME, Map.of())));
     }
 
-    /**
-     * Runs the queries on the entity manager a container injects, such as the transaction scoped one of WildFly or
-     * the client proxy of a CDI producer: a proxy implementing nothing but the JPA interface, delegating every call,
-     * {@code unwrap} included, to the entity manager of the transaction.
-     */
     private <T> T withContainerProxy(BiFunction<EntityQueries<CoffeeEntity>, RepositoryContext<CoffeeEntity>, T> action) {
-        return inTransaction(entityManager -> {
-            EntityManager proxy = (EntityManager) Proxy.newProxyInstance(
-                    EntityManager.class.getClassLoader(),
-                    new Class<?>[]{EntityManager.class},
-                    (instance, method, arguments) -> {
-                        try {
-                            return method.invoke(entityManager, arguments);
-                        } catch (InvocationTargetException e) {
-                            throw e.getCause();
-                        }
-                    });
-            return action.apply(EntityQueries.of(CoffeeEntity.class), new TestContext<>(proxy, BY_NAME, Map.of()));
-        });
+        return inTransaction(entityManager ->
+                action.apply(EntityQueries.of(CoffeeEntity.class), new TestContext<>(containerProxy(entityManager), BY_NAME, Map.of())));
     }
 
     @Test
@@ -116,6 +97,8 @@ class EntityQueriesTest extends HibernateTest {
         assertThat((long) withContainerProxy((queries, context) -> queries.count(context, null, tasting("Citrus")))).isEqualTo(3);
         Optional<CoffeeEntity> mostExpensive = withContainerProxy((queries, context) -> queries.first(context, null, null, Sort.parse("-price")));
         assertThat(mostExpensive).hasValueSatisfying(coffee -> assertThat(coffee.getName()).isEqualTo(GEISHA));
+        Optional<CoffeeEntity> claimed = withContainerProxy((queries, context) -> queries.first(context, null, null, Sort.parse("-strength"), PESSIMISTIC_WRITE));
+        assertThat(claimed).hasValueSatisfying(coffee -> assertThat(coffee.getName()).isEqualTo(HARRAR));
 
         List<RoasterEntity> roasters = withContainerProxy((queries, context) -> queries.search(context, RoasterEntity.class, equal(RoasterEntity_.country, ETHIOPIA)));
         assertThat(roasters).extracting(RoasterEntity::getName).containsExactly("Kaldi Roasting");

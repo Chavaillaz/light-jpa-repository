@@ -4,6 +4,7 @@ import static com.chavaillaz.jakarta.persistence.repository.example.HarvestEntit
 import static org.assertj.core.api.Assertions.assertThat;
 
 import jakarta.persistence.EntityManager;
+import java.lang.reflect.Proxy;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.util.Collection;
@@ -12,6 +13,7 @@ import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import lombok.SneakyThrows;
+import org.hibernate.Session;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -71,6 +73,33 @@ class HarvestLookupTest extends HibernateTest {
         assertThat(statistics().getPrepareStatementCount())
                 .as("six distinct identifiers looked up two by two")
                 .isEqualTo(3);
+    }
+
+    @Test
+    @DisplayName("looks the identifiers up on the entity manager proxy a container injects")
+    void looksUpOnAContainerProxy() {
+        List<HarvestEntity> found = inTransaction(entityManager ->
+                new HarvestRepositoryJpa(containerProxy(entityManager)).findAllById(List.of(id(2020), id(2019), id(2021))));
+
+        assertThat(idsOf(found)).containsExactlyInAnyOrder(id(2020), id(2021));
+    }
+
+    @Test
+    @DisplayName("looks the identifiers up outside a transaction on the entity manager Spring shares")
+    void looksUpOnASharedEntityManager() {
+        try (Session session = sessionFactory.openSession()) {
+            EntityManager shared = (EntityManager) Proxy.newProxyInstance(
+                    Session.class.getClassLoader(),
+                    new Class<?>[]{Session.class},
+                    (proxy, method, arguments) -> {
+                        if (method.getName().equals("unwrap")) {
+                            throw new IllegalStateException("No transactional EntityManager available");
+                        }
+                        return method.invoke(session, arguments);
+                    });
+
+            assertThat(idsOf(new HarvestRepositoryJpa(shared).findAllById(List.of(id(2020), id(2019))))).containsExactly(id(2020));
+        }
     }
 
     @Test

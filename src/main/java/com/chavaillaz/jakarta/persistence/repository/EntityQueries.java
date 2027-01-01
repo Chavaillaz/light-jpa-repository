@@ -28,10 +28,10 @@ import java.util.stream.Stream;
 
 import org.hibernate.Hibernate;
 import org.hibernate.LockMode;
-import org.hibernate.Session;
 import org.hibernate.Timeouts;
 import org.hibernate.engine.spi.EntityEntry;
-import org.hibernate.engine.spi.SharedSessionContractImplementor;
+import org.hibernate.engine.spi.PersistenceContext;
+import org.hibernate.engine.spi.SessionImplementor;
 import org.hibernate.query.SelectionQuery;
 import org.hibernate.query.restriction.Restriction;
 import org.hibernate.query.specification.SelectionSpecification;
@@ -199,15 +199,15 @@ public class EntityQueries<E> {
     }
 
     /**
-     * Unwraps the Hibernate session a {@link SelectionSpecification} creates its query with, rather than letting its
-     * {@code createQuery(EntityManager)} cast the entity manager, which fails on the proxy a container injects
-     * implementing nothing but the JPA interface, such as the transaction scoped entity manager of WildFly.
+     * Gets the Hibernate session behind the entity manager, which a container may inject as a proxy implementing
+     * nothing but the JPA interface, such as the transaction scoped one of WildFly.
      *
-     * @param context The repository the query is written for
+     * @param context The repository to get the session of
      * @return The session behind the entity manager of the repository
      */
-    private static Session sessionOf(RepositoryContext<?> context) {
-        return context.entityManager().unwrap(Session.class);
+    static SessionImplementor sessionOf(RepositoryContext<?> context) {
+        // Unwraps the persistence context and not the session, a client proxy of Weld giving itself back in its place
+        return (SessionImplementor) context.entityManager().unwrap(PersistenceContext.class).getSession();
     }
 
     /**
@@ -676,8 +676,7 @@ public class EntityQueries<E> {
      * @param lockMode The lock to hold on the row of the entity
      */
     private void lockHeld(RepositoryContext<E> context, Set<?> held, E entity, LockModeType lockMode) {
-        EntityEntry entry = context.entityManager()
-                .unwrap(SharedSessionContractImplementor.class)
+        EntityEntry entry = sessionOf(context)
                 .getPersistenceContext()
                 .getEntry(Hibernate.unproxy(entity));
         if (held.contains(entry.getEntityKey()) && entry.getLockMode() == LockMode.fromJpaLockMode(lockMode)) {
