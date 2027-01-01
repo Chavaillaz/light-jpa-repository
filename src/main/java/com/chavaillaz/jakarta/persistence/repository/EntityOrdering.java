@@ -23,6 +23,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Stream;
 
+import org.hibernate.engine.spi.SessionFactoryImplementor;
+import org.hibernate.metamodel.mapping.AttributeMapping;
+import org.hibernate.metamodel.mapping.EntityMappingType;
+import org.hibernate.metamodel.mapping.ModelPart;
+import org.hibernate.metamodel.mapping.ModelPartContainer;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -361,6 +366,10 @@ public class EntityOrdering<E> {
      */
     protected void requireSeekable(RepositoryContext<E> context, String property) {
         ManagedType<?> owner = context.entityManager().getMetamodel().entity(entityType);
+        ModelPart mapping = context.entityManager().getEntityManagerFactory()
+                .unwrap(SessionFactoryImplementor.class)
+                .getMappingMetamodel()
+                .getEntityDescriptor(entityType);
         boolean identifier = false;
 
         for (String attribute : AttributePaths.split(property)) {
@@ -369,7 +378,9 @@ public class EntityOrdering<E> {
 
             // The components of an identifier are never null, which the mapping of an embeddable does not always tell
             identifier = singular.isId() || identifier && owner instanceof EmbeddableType<?>;
-            if (!identifier && !(type instanceof EmbeddableType<?>) && singular.isOptional()) {
+            mapping = mapping instanceof ModelPartContainer container ? container.findSubPart(attribute, null) : null;
+            boolean nullable = singular.isOptional() || owner instanceof EmbeddableType<?> && isOverriddenNullable(mapping);
+            if (!identifier && !(type instanceof EmbeddableType<?>) && nullable) {
                 throw new IllegalArgumentException("Cannot build a cursor on nullable property %s: a cursor key must be non nullable".formatted(property));
             }
             if (type instanceof ManagedType<?> managed) {
@@ -384,6 +395,27 @@ public class EntityOrdering<E> {
                 throw new IllegalArgumentException("Cannot build a cursor on property %s: %s is not a supported cursor key type".formatted(property, type.getName()));
             }
         }
+    }
+
+    /**
+     * Checks whether the entity embedding a mandatory attribute overrides its column with a nullable one, which the
+     * metamodel does not tell, sharing the attributes of an embeddable between everything embedding it.
+     * <p>
+     * A subclass stored in the table of its parent is given the benefit of the doubt, all its columns being nullable
+     * there.
+     *
+     * @param mapping The mapping of the attribute, or {@code null} when it is not known
+     * @return {@code true} if its column is overridden as a nullable one, {@code false} otherwise
+     */
+    private static boolean isOverriddenNullable(@Nullable ModelPart mapping) {
+        if (!(mapping instanceof AttributeMapping attribute) || !attribute.getAttributeMetadata().isNullable()) {
+            return false;
+        }
+
+        EntityMappingType entity = attribute.findContainingEntityMapping();
+        EntityMappingType parent = entity.getSuperMappingType();
+        return parent == null
+                || !parent.getMappedTableDetails().getTableName().equals(entity.getMappedTableDetails().getTableName());
     }
 
     /**

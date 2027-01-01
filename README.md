@@ -307,7 +307,8 @@ against the boundary one, and a comparison against `null` is never true, so no r
 it. Where those rows sit is up to the database, and it decides what you see — H2, MySQL and SQL Server sort them first
 in an ascending order and last in a descending one, PostgreSQL and Oracle the other way round. Sorted first, the very
 first page lands on one and the token issued for it is refused; sorted last, the walk simply ends on the last non-null
-key and drops the rest without a word. Declare the column `nullable = false`, or order on something else.
+key and drops the rest without a word. Declare the column `nullable = false`, again in an `@AttributeOverride` renaming
+it, which makes it nullable otherwise, or order on something else.
 
 The `getDefaultOrders()` hook is given the raw `CriteriaBuilder` and `Root`, so a default ordering on a nested
 property is up to you: `root.get("roaster").get("name")` is an implicit *inner* join and drops the entities with no
