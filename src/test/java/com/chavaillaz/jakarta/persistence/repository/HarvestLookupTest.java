@@ -98,6 +98,17 @@ class HarvestLookupTest extends HibernateTest {
     }
 
     @Test
+    @DisplayName("checks the existence of an identifier spread over several attributes")
+    void checksTheExistence() {
+        runInTransaction(entityManager -> {
+            HarvestRepositoryJpa repository = new HarvestRepositoryJpa(entityManager);
+
+            assertThat(repository.existsById(id(2020))).isTrue();
+            assertThat(repository.existsById(id(2019))).isFalse();
+        });
+    }
+
+    @Test
     @DisplayName("takes the entities the persistence context holds as they are, only querying the others")
     void reusesTheManagedEntities() {
         runInTransaction(entityManager -> {
