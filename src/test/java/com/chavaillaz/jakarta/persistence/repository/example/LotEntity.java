@@ -19,8 +19,10 @@ import java.util.UUID;
 
 import lombok.Getter;
 import lombok.Setter;
+import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.annotations.TimeZoneStorage;
 import org.hibernate.type.NumericBooleanConverter;
+import org.hibernate.type.SqlTypes;
 import org.jspecify.annotations.Nullable;
 
 import com.chavaillaz.jakarta.persistence.Identifiable;
@@ -74,6 +76,13 @@ public class LotEntity implements Identifiable<Long> {
 
     @Convert(converter = NumericBooleanConverter.class)
     private boolean washed;
+
+    /**
+     * Deliberately an {@code int} kept in a text, which the criteria API takes for an integer column.
+     */
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    @Column(nullable = false, length = 11)
+    private int altitude;
 
     /**
      * Deliberately of a type only a codec of the repository can write into a token.

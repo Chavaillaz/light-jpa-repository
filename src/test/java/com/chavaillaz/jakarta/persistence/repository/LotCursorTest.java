@@ -19,6 +19,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import org.hibernate.Session;
@@ -152,6 +153,21 @@ class LotCursorTest extends HibernateTest {
     }
 
     @ParameterizedTest(name = "ordered by {0}")
+    @ValueSource(strings = {"altitude", "-altitude"})
+    @DisplayName("walks integers kept in a text, whose sign the database may order by other rules than it compares it to a parameter")
+    void walksOnIntegersKeptInAText(String sort) {
+        persist(IntStream.of(-100, -10, -5, 0, 5, 9, 10, 100)
+                .mapToObj(altitude -> {
+                    LotEntity lot = lot("Finca", 1);
+                    lot.setAltitude(altitude);
+                    return lot;
+                })
+                .toArray());
+
+        runInTransaction(entityManager -> assertWalked(entityManager, LotEntity.class, Sort.parse(sort)));
+    }
+
+    @ParameterizedTest(name = "ordered by {0}")
     @ValueSource(strings = {"roastedAt", "-roastedAt", "roastedAt,-farm"})
     @DisplayName("walks a time kept along with its offset, in two columns that not every database compares with a subquery")
     void walksOnATimeWithItsOffset(String sort) {
@@ -193,7 +209,7 @@ class LotCursorTest extends HibernateTest {
     }
 
     @ParameterizedTest(name = "{1} for a page ordered by {0}")
-    @CsvSource({"id, 1", "bags, 1", "organic, 1", "reference, 1", "roastedAt, 1", "farm, 2", "price, 2", "shippedAt, 2", "washed, 2"})
+    @CsvSource({"id, 1", "bags, 1", "organic, 1", "reference, 1", "roastedAt, 1", "farm, 2", "price, 2", "shippedAt, 2", "washed, 2", "altitude, 2"})
     @DisplayName("reads the row a page starts after for a key that may not read back as it is stored, and for no other")
     void readsTheBoundaryRowWhenNeeded(String property, int expected) {
         persist(lot("Finca", 1), lot("Finca", 1));
