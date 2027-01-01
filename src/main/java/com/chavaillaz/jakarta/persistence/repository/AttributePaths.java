@@ -20,10 +20,12 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
 import org.hibernate.Hibernate;
-import org.hibernate.metamodel.model.domain.BasicDomainType;
+import org.hibernate.metamodel.mapping.BasicValuedMapping;
+import org.hibernate.metamodel.mapping.ModelPart;
+import org.hibernate.metamodel.mapping.ModelPartContainer;
+import org.hibernate.metamodel.model.domain.EntityDomainType;
 import org.hibernate.query.sqm.tree.domain.SqmPath;
 import org.hibernate.query.sqm.tree.from.SqmFrom;
-import org.hibernate.type.BasicType;
 import org.hibernate.type.ConvertedBasicType;
 import org.hibernate.type.SqlTypes;
 import org.hibernate.type.descriptor.jdbc.JdbcType;
@@ -171,10 +173,10 @@ public final class AttributePaths {
      * @return {@code true} if the value read is the stored one, {@code false} if it may not be
      */
     static boolean isExact(Path<?> path) {
-        if (!(((SqmPath<?>) path).getResolvedModel().getPathType() instanceof BasicType<?> type) || type instanceof ConvertedBasicType<?>) {
+        if (!(mappingOf(path) instanceof BasicValuedMapping mapping) || mapping.getJdbcMapping() instanceof ConvertedBasicType<?>) {
             return false;
         }
-        JdbcType column = type.getJdbcType();
+        JdbcType column = mapping.getJdbcMapping().getJdbcType();
         return column.isInteger() || column.isBoolean() || column.getDefaultSqlTypeCode() == SqlTypes.UUID;
     }
 
@@ -186,9 +188,8 @@ public final class AttributePaths {
      * @return {@code true} if the attribute is kept in a single column, {@code false} otherwise
      */
     static boolean isSingleColumn(Path<?> path) {
-        Type<?> type = ((SqmPath<?>) path).getResolvedModel().getPathType();
-        // Before Hibernate 7.4, the type of an attribute declared with a primitive one is no BasicType
-        return (type instanceof EntityType<?> entity ? entity.getIdType() : type) instanceof BasicDomainType<?>;
+        ModelPart mapping = mappingOf(path);
+        return mapping != null && mapping.getJdbcTypeCount() == 1;
     }
 
     /**
@@ -198,7 +199,28 @@ public final class AttributePaths {
      * @return {@code true} if the database holds a text, {@code false} otherwise
      */
     static boolean isText(Path<?> path) {
-        return ((SqmPath<?>) path).getResolvedModel().getPathType() instanceof BasicType<?> type && type.getJdbcType().isString();
+        return mappingOf(path) instanceof BasicValuedMapping mapping && mapping.getJdbcMapping().getJdbcType().isString();
+    }
+
+    /**
+     * Gets the mapping of the attribute a path reaches, which tells the columns it is kept in.
+     * <p>
+     * The criteria API does not always: it takes an attribute declared with a primitive type for one kept in the default
+     * column of that type, even an {@code int} mapped to a text or to a decimal.
+     *
+     * @param path The path to the attribute
+     * @return The corresponding mapping, or {@code null} if no entity holds the attribute, such as one of a subquery the
+     * query selects from
+     */
+    private static @Nullable ModelPart mappingOf(Path<?> path) {
+        if (!(path.getParentPath() instanceof SqmPath<?> owner)) {
+            return null;
+        }
+        // Looked up from the nearest entity, no attribute of the root leading to an entity joined on its own
+        ModelPart container = owner.getResolvedModel().getPathType() instanceof EntityDomainType<?> entity
+                ? owner.nodeBuilder().getMappingMetamodel().getEntityDescriptor(entity.getHibernateEntityName())
+                : mappingOf(owner);
+        return container instanceof ModelPartContainer parts ? parts.findSubPart(((SqmPath<?>) path).getReferencedPathSource().getPathName(), null) : null;
     }
 
     /**
