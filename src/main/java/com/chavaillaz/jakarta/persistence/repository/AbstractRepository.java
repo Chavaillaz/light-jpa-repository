@@ -849,10 +849,11 @@ public abstract class AbstractRepository<E extends Identifiable<I>, I> implement
     }
 
     @Override
-    public void lock(E entity, LockModeType lockMode) {
+    public E lock(E entity, LockModeType lockMode) {
         E managedEntity = reattach(entity);
         // Refreshed, the managed copy possibly predating a change committed in between
         entityManager.refresh(managedEntity, lockMode);
+        return managedEntity;
     }
 
     /**

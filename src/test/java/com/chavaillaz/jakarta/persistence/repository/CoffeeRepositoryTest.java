@@ -206,7 +206,7 @@ class CoffeeRepositoryTest extends HibernateTest {
                 CoffeeEntity coffee = repository.findById(identifier).orElseThrow();
                 coffee.setName("Tampered");
 
-                repository.lock(coffee);
+                assertThat(repository.lock(coffee)).isSameAs(coffee);
 
                 assertThat(entityManager.getLockMode(coffee)).isEqualTo(LockModeType.PESSIMISTIC_WRITE);
                 assertThat(coffee.getName()).as("locking refreshes the state first").isEqualTo(YIRGACHEFFE);
@@ -214,7 +214,7 @@ class CoffeeRepositoryTest extends HibernateTest {
         }
 
         @Test
-        @DisplayName("locks the managed copy of a detached entity, without writing the changes the detached one carries")
+        @DisplayName("locks and returns the managed copy of a detached entity, without writing the changes the detached one carries")
         void locksADetachedEntity() {
             CoffeeEntity detached = inTransaction(entityManager ->
                     new CoffeeRepositoryJpa(entityManager).findById(identifier).orElseThrow());
@@ -223,12 +223,12 @@ class CoffeeRepositoryTest extends HibernateTest {
             runInTransaction(entityManager -> {
                 CoffeeRepository repository = new CoffeeRepositoryJpa(entityManager);
 
-                repository.lock(detached);
+                CoffeeEntity locked = repository.lock(detached);
 
                 assertThat(entityManager.contains(detached)).as("the detached entity is not attached itself").isFalse();
-                assertThat(entityManager.getLockMode(entityManager.find(CoffeeEntity.class, identifier)))
-                        .as("the managed copy is the one being locked")
-                        .isEqualTo(LockModeType.PESSIMISTIC_WRITE);
+                assertThat(locked).as("the managed copy is the one to go on with").isSameAs(repository.getById(identifier));
+                assertThat(locked.getName()).as("in its stored state").isEqualTo(YIRGACHEFFE);
+                assertThat(entityManager.getLockMode(locked)).isEqualTo(LockModeType.PESSIMISTIC_WRITE);
             });
 
             runInTransaction(entityManager -> assertThat(new CoffeeRepositoryJpa(entityManager).findById(identifier))
