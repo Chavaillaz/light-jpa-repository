@@ -562,7 +562,9 @@ stays managed, such as that roaster, hold the saved coffees in an association ca
 the commit, would find them detached and fail the same way.
 
 `saveStreamInBatches(stream, batchSize)` saves a `Stream` the same way, reading a batch at a time, when the entities do
-not fit in memory together, such as the lines of a file.
+not fit in memory together, such as the lines of a file. An entity whose identifier the application gives is merged,
+which reads its row first, one query per entity, unless a `@Version` of a wrapper type, such as `Long`, tells by its
+`null` that the entity is new.
 
 ## Locking
 

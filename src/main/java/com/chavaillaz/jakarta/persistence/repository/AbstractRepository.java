@@ -904,6 +904,10 @@ public abstract class AbstractRepository<E extends Identifiable<I>, I> implement
      * inserts of an entity whose identifier an identity column generates, which Hibernate sends one at a time to
      * read that identifier back.
      * <p>
+     * An entity whose identifier the application gives is merged, which reads its row first, one query per entity,
+     * unless it has a {@code @Version} of a wrapper type, such as {@code Long}, whose {@code null} tells that the entity
+     * is new. Saving one that already exists then fails on its primary key instead of updating it.
+     * <p>
      * Only the saved entities leave the persistence context, with the entities their detach cascade reaches, so the
      * ones the caller already holds stay managed, except the instance a saved detached copy is merged into. An entity
      * the saved ones reference without cascading stays managed too, so a load referencing a distinct entity per row
