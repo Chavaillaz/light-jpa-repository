@@ -14,6 +14,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 
 import jakarta.persistence.EntityManager;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
 import java.util.stream.IntStream;
@@ -268,12 +269,46 @@ class CoffeeBulkTest extends HibernateTest {
         }
 
         @Test
+        @DisplayName("saves the entities of a stream, only reading the next batch once the previous one is flushed")
+        void savesAStream() {
+            List<Long> flushes = new ArrayList<>();
+            Stream<CoffeeEntity> stream = Stream.of("Streamed", "Parsed")
+                    .parallel()
+                    .flatMap(file -> IntStream.range(0, 5).mapToObj(index -> coffee(file + " " + index)))
+                    .peek(coffee -> flushes.add(statistics().getFlushCount()));
+
+            runInTransaction(entityManager -> {
+                statistics().clear();
+
+                int saved = new CoffeeRepositoryJpa(entityManager).saveStreamInBatches(stream, 3);
+
+                assertThat(saved).isEqualTo(10);
+                assertThat(flushes).as("the flushes already made when each entity is read")
+                        .containsExactly(0L, 0L, 0L, 1L, 1L, 1L, 2L, 2L, 2L, 3L);
+                assertThat(entityManager.unwrap(Session.class).getStatistics().getEntityCount()).isZero();
+            });
+
+            assertThat(remainingCount()).isEqualTo(17);
+        }
+
+        @Test
+        @DisplayName("saves nothing for an empty stream")
+        void savesNothingForAnEmptyStream() {
+            int saved = withRepository(repository -> repository.saveStreamInBatches(Stream.empty(), 2));
+
+            assertThat(saved).isZero();
+        }
+
+        @Test
         @DisplayName("rejects a non-positive batch size, instead of throwing further away")
         void rejectsANonPositiveBatchSize() {
             List<CoffeeEntity> batch = List.of(coffee("Unbatchable"));
 
             assertThatExceptionOfType(IllegalArgumentException.class)
                     .isThrownBy(() -> inTransaction(entityManager -> new CoffeeRepositoryJpa(entityManager).saveAllInBatches(batch, 0)))
+                    .withMessageContaining("strictly positive");
+            assertThatExceptionOfType(IllegalArgumentException.class)
+                    .isThrownBy(() -> inTransaction(entityManager -> new CoffeeRepositoryJpa(entityManager).saveStreamInBatches(Stream.empty(), 0)))
                     .withMessageContaining("strictly positive");
         }
 

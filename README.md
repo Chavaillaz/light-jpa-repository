@@ -561,6 +561,9 @@ the persistence context with the first batch, and fail to be persisted again wit
 stays managed, such as that roaster, hold the saved coffees in an association cascading `PERSIST`: the next flush, or
 the commit, would find them detached and fail the same way.
 
+`saveStreamInBatches(stream, batchSize)` saves a `Stream` the same way, reading a batch at a time, when the entities do
+not fit in memory together, such as the lines of a file.
+
 ## Locking
 
 `lock` refreshes an entity under a pessimistic write lock, so that any concurrent change is taken into account, and
